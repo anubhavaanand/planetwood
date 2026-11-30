@@ -20,7 +20,7 @@ import { NPC } from './entities/NPC.js';
 import { AvatarCustomizationSystem } from './systems/AvatarCustomizationSystem.js';
 import { DailyRewardSystem } from './systems/DailyRewardSystem.js';
 import { ProgressionSystem } from './systems/ProgressionSystem.js';
-import { QUESTS, PRESTIGE_DIALOGUE } from './data/quests.js';
+import { QUESTS } from './data/quests.js';
 
 const RELAY_URL = import.meta.env.VITE_RELAY_URL || 'wss://localhost:3005';
 const FALLBACK_TIMEOUT = 5000;
@@ -51,6 +51,19 @@ let questSys = null;
 let fallbackTimer = null;
 let progressionSys = null;
 let dailyRewardSys = null;
+
+// Module-scoped UI helpers so the intro/tutorial flow can reach them.
+// Previously these were `const`s inside initCore(), which made calls from
+// finishIntro()/completeTutorial() throw ReferenceError and abort the flow.
+let _updateAppearanceButtonVisibility = () => {};
+let _updateShopButtonVisibility = () => {};
+
+// Customization panel element, created in initCore(); referenced by the
+// module-scoped appearance-button helper so it survives past initCore's scope.
+let customizationContainer = null;
+
+// State for the active trade flow (who we're trading with and what we selected).
+let tradeState = null; // { peerId, peerName, role: 'initiator' | 'receiver', localItems, remoteItems }
 
 // Game flow state: 'loading' | 'title' | 'intro' | 'tutorial' | 'playing'
 let gameState = 'loading';
@@ -123,6 +136,9 @@ async function init() {
       loadingProgress.style.width = '0%';
       debugError(e);
     }
+    // Always show the title screen so the game is playable even if loading had issues.
+    loadingEl.style.display = 'none';
+    showTitle();
   }
 }
 
@@ -132,7 +148,6 @@ async function initCore() {
   updateLoading('Animations loaded', 40);
 
   updateLoading('Loading planet models...', 45);
-  await planetSys.init();
   planetSysReady = true;
   updateLoading('Planet models loaded', 50);
 
@@ -172,6 +187,8 @@ async function initCore() {
     playerAvatar.playAnimation('idle');
 
     // Avatar customization system — mix-and-match accessories persisted to localStorage.
+    progressionSys = new ProgressionSystem();
+    progressionSys.load();
     avatarCustomization = new AvatarCustomizationSystem(playerAvatar, meshLoader, animSys, animData);
     avatarCustomization.progressionSys = progressionSys;
     await avatarCustomization.load();
@@ -183,7 +200,7 @@ async function initCore() {
       srAnnounce(`Reach ${req.minTier} tier with an NPC to unlock ${slot}`, 'polite');
     };
 
-    const customizationContainer = _setupCustomizationUI();
+    customizationContainer = _setupCustomizationUI();
 
     sceneSys.scene.add(playerAvatar.group);
   }
@@ -202,8 +219,6 @@ async function initCore() {
     playerAvatar, meshLoader
   );
   dialogueSys = new DialogueSystem(sceneSys.scene, sceneSys.camera, sceneSys.renderer);
-  progressionSys = new ProgressionSystem();
-  progressionSys.load();
   questSys = new QuestSystem(questUI, progressionSys);
 
   // Daily reward system — track login streak and grant escalating rewards.
@@ -236,6 +251,8 @@ async function initCore() {
   // Multiplayer system — connects to the WebSocket relay for cross-player presence.
   multiplayer = new MultiplayerSystem(RELAY_URL, sceneSys.scene, animSys, animData, meshLoader);
 
+  deliveryItemSys.setMultiplayer(multiplayer);
+
   // Apply restored last-known position/rotation to the local avatar on rejoin.
   multiplayer.onRestoredPosition = ({ p, r }) => {
     if (!playerAvatar) return;
@@ -247,7 +264,11 @@ async function initCore() {
     }
   };
 
-  multiplayer.connect();
+  try {
+    multiplayer.connect();
+  } catch (e) {
+    console.error('[initCore] Multiplayer connect failed:', e);
+  }
 
   multiplayer.onPlayerJoined = (data) => {
     const avatar = multiplayer.players.get(data.id);
@@ -327,26 +348,7 @@ async function initCore() {
   questSys.onQuestCompleted = (questId, reward) => {
     ui.addNotification('Quest completed!');
     srAnnounce('Quest completed!', 'polite');
-
-    if (!prestigeUnlockedNotified) {
-      const status = questSys.getPrestigeStatus();
-      if (status.available) {
-        prestigeUnlockedNotified = true;
-        questUI._prestigeAvailable = true;
-        questUI._renderList();
-        if (questSys.onPrestigeUnlocked) questSys.onPrestigeUnlocked();
-      }
-    }
   };
-
-  // Prestige unlock notification — fires when 5 street quests are complete.
-  questSys.onPrestigeUnlocked = () => {
-    ui.addNotification('★ Prestige unlocked! Speak to the Planet Guardian.');
-    srAnnounce('Prestige unlocked. Speak to the Planet Guardian.', 'polite');
-  };
-
-  let prestigeUnlockedNotified = false;
-  let prestigeActivating = false; // player is in the prestige activate dialogue flow
 
   ui.addNameplate(playerAvatar, 'You', true);
 
@@ -387,14 +389,15 @@ async function initCore() {
   });
   document.body.appendChild(appearanceBtn);
 
-  const _updateAppearanceButtonVisibility = () => {
+  const _setAppearanceButtonVisibility = () => {
     appearanceBtn.style.display = gameState === 'playing' ? '' : 'none';
     if (gameState !== 'playing') {
       customizationContainer.style.display = 'none';
       appearanceBtn.textContent = 'Appearance';
     }
   };
-  ui._updateAppearanceButtonVisibility = _updateAppearanceButtonVisibility;
+  _updateAppearanceButtonVisibility = _setAppearanceButtonVisibility;
+  ui._updateAppearanceButtonVisibility = _setAppearanceButtonVisibility;
 
   // Shop button — opens/closes the avatar shop panel.
   const shopBtn = document.createElement('button');
@@ -416,11 +419,12 @@ async function initCore() {
 
   // Show the shop button once the game reaches playing state; expose toggle so
   // the shop panel can update the button text when opened/closed programmatically.
-  const _updateShopButtonVisibility = () => {
+  const _setShopButtonVisibility = () => {
     shopBtn.style.display = gameState === 'playing' ? '' : 'none';
     if (gameState !== 'playing') ui.hideShop();
   };
-  ui._updateShopButtonVisibility = _updateShopButtonVisibility;
+  _updateShopButtonVisibility = _setShopButtonVisibility;
+  ui._updateShopButtonVisibility = _setShopButtonVisibility;
 
   ui.onSendChat = (text) => {
     if (!chatSys.canSend()) return;
@@ -431,6 +435,49 @@ async function initCore() {
     ui.addChatMessage('You', text, 'local');
     if (multiplayer?.connected) {
       multiplayer.sendChat(text);
+    }
+  };
+
+  ui.onTradeConfirm = (peerId, offerItemIds, requestItemIds) => {
+    if (!tradeState) return;
+    if (tradeState.role === 'initiator') {
+      multiplayer.sendTrade(tradeState.peerId, 'offer', { offer: offerItemIds, request: requestItemIds });
+      ui.addNotification('Trade offer sent.');
+    } else {
+      _executeTrade(tradeState.peerId, Array.from(offerItemIds), Array.from(requestItemIds));
+      multiplayer.sendTrade(tradeState.peerId, 'accept', { offer: offerItemIds, request: requestItemIds });
+      ui.addNotification('Trade accepted.');
+    }
+    ui.hideTrade();
+    tradeState = null;
+  };
+
+  ui.onTradeCancel = () => {
+    if (tradeState && tradeState.role === 'receiver') {
+      multiplayer.sendTrade(tradeState.peerId, 'reject', {});
+    }
+    ui.hideTrade();
+    tradeState = null;
+  };
+
+  multiplayer.onTradeMessage = (fromPeerId, tradeType, payload) => {
+    const avatar = multiplayer.players.get(fromPeerId);
+    const peerName = avatar ? avatar.displayName : 'Player';
+    if (tradeType === 'offer') {
+      ui.addNotification(`${peerName} wants to trade with you.`);
+      const localItemIds = deliveryItemSys ? deliveryItemSys.carriedKeys() : [];
+      const remoteOfferItems = payload.offer || [];
+      ui.showTrade(fromPeerId, peerName, localItemIds, remoteOfferItems);
+      tradeState = { peerId: fromPeerId, peerName, role: 'receiver', localItems: localItemIds, remoteItems: remoteOfferItems };
+    } else if (tradeType === 'accept') {
+      ui.addNotification(`${peerName} accepted the trade.`);
+      _executeTrade(fromPeerId, payload.offer || [], payload.request || []);
+      ui.hideTrade();
+      tradeState = null;
+    } else if (tradeType === 'reject') {
+      ui.addNotification(`${peerName} rejected the trade.`);
+      ui.hideTrade();
+      tradeState = null;
     }
   };
 
@@ -494,7 +541,8 @@ async function initCore() {
   }
 
   updateLoading('Ready!', 100);
-  setTimeout(() => { loadingEl.style.display = 'none'; showTitle(); }, 400);
+  loadingEl.style.display = 'none';
+  if (!document.getElementById('title-screen')) showTitle();
 
   // Start with the street visible and the planet hidden; the transition
   // activates when the player crosses z > 160.
@@ -508,6 +556,12 @@ async function initCore() {
 // is not added to the scene — we render the street instead.
 
 function showTitle() {
+  // Idempotent: remove any existing title screen before creating a new one.
+  // This happens when initCore() completes after init()'s timeout catch already
+  // called showTitle(), or when showTitle() is called from multiple code paths.
+  const existing = document.getElementById('title-screen');
+  if (existing) existing.remove();
+
   gameState = 'title';
   const title = document.createElement('div');
   title.id = 'title-screen';
@@ -805,8 +859,27 @@ async function _createPlanetGuardianNPC(animSys, animData, meshLoader) {
 }
 
 function _tryInteract() {
-  if (!playerAvatar || !npcSys || dialogueSys.active) return;
+  if (!playerAvatar || dialogueSys.active) return;
   const playerPos = playerAvatar.group.position;
+
+  // Check for a remote player within trade range first (7 units).
+  if (multiplayer && multiplayer.connected) {
+    let nearestPlayer = null;
+    let nearestPlayerDist = 7;
+    for (const [peerId, avatar] of multiplayer.players) {
+      const d = avatar.group.position.distanceTo(playerPos);
+      if (d < nearestPlayerDist) {
+        nearestPlayerDist = d;
+        nearestPlayer = { id: peerId, avatar, dist: d };
+      }
+    }
+    if (nearestPlayer) {
+      _openTrade(nearestPlayer.id, nearestPlayer.avatar);
+      return;
+    }
+  }
+
+  if (!npcSys) return;
   let nearest = null;
   let nearestDist = 7; // Must walk up to NPC to interact
   for (const npc of npcSys.npcs) {
@@ -817,54 +890,6 @@ function _tryInteract() {
     }
   }
   if (!nearest) return;
-
-  // Planet Guardian prestige dialogue: unlock + activate paths.
-  if (nearest.npcType === 'planet-guardian') {
-    const status = questSys.getPrestigeStatus();
-    // Already eligible and player wants to activate prestige → run activate dialogue,
-    // then perform the reset on the final line (the dialogue's onComplete).
-    if (status.available && prestigeActivating) {
-      dialogueSys.showTextSequence(
-        nearest,
-        PRESTIGE_DIALOGUE.activate,
-        () => {
-          const result = questSys.prestigeResetQuests();
-          if (!result.ok) {
-            ui.addNotification(result.reason);
-            return;
-          }
-          const p = progressionSys.prestige();
-          ui.addNotification(`Prestige ×${p.prestigeLevel}! Quests reset, +${p.stardustAwarded} stardust.`);
-          srAnnounce(`Prestige level ${p.prestigeLevel}. Street quests reset.`, 'polite');
-          questUI._prestigeAvailable = false;
-          questUI._renderList();
-          prestigeUnlockedNotified = false; // allow the next prestige cycle to notify
-          ui.addNotification(`Multiplier now ×${progressionSys.prestigeMultiplier().toFixed(1)} on quest XP/coins.`);
-          prestigeActivating = false;
-        }
-      );
-      return;
-    }
-    // First time eligible → show unlock dialogue, flag activation for next press.
-    if (status.available) {
-      prestigeActivating = true;
-      dialogueSys.showTextSequence(
-        nearest,
-        PRESTIGE_DIALOGUE.unlock,
-        () => { prestigeActivating = false; }
-      );
-      return;
-    }
-    // Not yet eligible — guardian has nothing new to say.
-    const step = questSys.interact(nearest);
-    if (step) {
-      dialogueSys.open(nearest);
-    } else {
-      ui.addNotification("There's nothing to say right now.");
-    }
-    return;
-  }
-
   const step = questSys.interact(nearest);
   if (step) {
     dialogueSys.open(nearest);
@@ -899,6 +924,41 @@ function srAnnounce(text, politeness = 'polite') {
     el.setAttribute('aria-live', politeness);
     el.textContent = '';
     requestAnimationFrame(() => { el.textContent = text; });
+  }
+}
+
+/**
+ * Open the trade UI with a remote player. Fetches both players' carried item
+ * modelIds and shows the trade panel.
+ */
+function _openTrade(peerId, avatar) {
+  if (!deliveryItemSys || !multiplayer || !ui) return;
+  const localItemIds = deliveryItemSys.carriedKeys();
+  const remoteItemIds = multiplayer.getRemoteCarriedItems(peerId);
+  ui.showTrade(peerId, avatar.displayName || 'Player', localItemIds, remoteItemIds);
+  tradeState = { peerId, peerName: avatar.displayName || 'Player', role: 'initiator', localItems: localItemIds, remoteItems: remoteItemIds };
+}
+
+/**
+ * Execute a trade between the local player and a remote peer.
+ * offerItemIds: items the local player gives away
+ * requestItemIds: items the local player receives
+ */
+function _executeTrade(peerId, offerItemIds, requestItemIds) {
+  if (!deliveryItemSys || !multiplayer) return;
+  // Local player gives offered items.
+  for (const id of offerItemIds) {
+    if (deliveryItemSys.carriedKeys().includes(id)) {
+      deliveryItemSys.deliverItem(id);
+    }
+  }
+  // Local player receives requested items.
+  for (const id of requestItemIds) {
+    deliveryItemSys.receiveItem(id, null, null);
+  }
+  // Broadcast updated carried-items list.
+  if (multiplayer.connected) {
+    multiplayer.setCarriedItems(deliveryItemSys.carriedKeys());
   }
 }
 
@@ -1103,8 +1163,10 @@ function animate() {
   }
 
   // Camera mode: 2.5D follow on the street, orbit controls on the planet.
-  // Planet transition is gated behind playing state so the tutorial stays on the street.
-  if (playing && playerAvatar) {
+  // The follow camera must also run during the tutorial — otherwise the camera
+  // stays parked at its init position, the player avatar sits outside the
+  // frustum, and CSS2DRenderer never attaches the local "You (You)" nameplate.
+  if (canMove && playerAvatar) {
     const playerZ = playerAvatar.group.position.z;
 
     // Transition to planet scene when crossing z > 160.
