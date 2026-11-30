@@ -2,3 +2,8 @@ node_modules/
 dist/
 .env
 *.log
+
+# TLS/dev keypairs must never be committed
+certs/
+*.pem
+*.key
