@@ -121,6 +121,7 @@ const NPC_STREET_POS = {
   'factory-worker-c': { x: 10, z: 70 },
 };
 
+
 async function init() {
   const loadTimeout = new Promise((_, reject) =>
     setTimeout(() => reject(new Error('Loading timed out after 5 seconds')), LOAD_TIMEOUT)
@@ -148,6 +149,10 @@ async function initCore() {
   updateLoading('Animations loaded', 40);
 
   updateLoading('Loading planet models...', 45);
+  // PlanetSystem builds its arch and planet surface synchronously in the constructor,
+  // so there is no async init() to await (calling a missing init() here threw
+  // "planetSys.init is not a function" and aborted initCore before the street,
+  // NPCs, avatar and title screen were ever created).
   planetSysReady = true;
   updateLoading('Planet models loaded', 50);
 
@@ -190,6 +195,11 @@ async function initCore() {
     progressionSys = new ProgressionSystem();
     progressionSys.load();
     avatarCustomization = new AvatarCustomizationSystem(playerAvatar, meshLoader, animSys, animData);
+    // progressionSys must be assigned before load() runs, because load() can equip a
+    // saved avatar and the equip path reads progressionSys for tier gating. It is
+    // constructed further down, so create it here first and drop the later duplicate.
+    progressionSys = new ProgressionSystem();
+    progressionSys.load();
     avatarCustomization.progressionSys = progressionSys;
     await avatarCustomization.load();
 
@@ -219,6 +229,8 @@ async function initCore() {
     playerAvatar, meshLoader
   );
   dialogueSys = new DialogueSystem(sceneSys.scene, sceneSys.camera, sceneSys.renderer);
+  // progressionSys is created earlier in initCore (before avatarCustomization.load())
+  // because the equip path needs it; do not re-create it here.
   questSys = new QuestSystem(questUI, progressionSys);
 
   // Daily reward system — track login streak and grant escalating rewards.
@@ -389,15 +401,14 @@ async function initCore() {
   });
   document.body.appendChild(appearanceBtn);
 
-  const _setAppearanceButtonVisibility = () => {
+  _updateAppearanceButtonVisibility = () => {
     appearanceBtn.style.display = gameState === 'playing' ? '' : 'none';
     if (gameState !== 'playing') {
       customizationContainer.style.display = 'none';
       appearanceBtn.textContent = 'Appearance';
     }
   };
-  _updateAppearanceButtonVisibility = _setAppearanceButtonVisibility;
-  ui._updateAppearanceButtonVisibility = _setAppearanceButtonVisibility;
+  ui._updateAppearanceButtonVisibility = _updateAppearanceButtonVisibility;
 
   // Shop button — opens/closes the avatar shop panel.
   const shopBtn = document.createElement('button');
@@ -419,12 +430,11 @@ async function initCore() {
 
   // Show the shop button once the game reaches playing state; expose toggle so
   // the shop panel can update the button text when opened/closed programmatically.
-  const _setShopButtonVisibility = () => {
+  _updateShopButtonVisibility = () => {
     shopBtn.style.display = gameState === 'playing' ? '' : 'none';
     if (gameState !== 'playing') ui.hideShop();
   };
-  _updateShopButtonVisibility = _setShopButtonVisibility;
-  ui._updateShopButtonVisibility = _setShopButtonVisibility;
+  ui._updateShopButtonVisibility = _updateShopButtonVisibility;
 
   ui.onSendChat = (text) => {
     if (!chatSys.canSend()) return;

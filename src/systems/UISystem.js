@@ -35,7 +35,6 @@ export class UISystem {
     this._setupEmotePanel();
     this._setupDailyRewardUI();
     this._setupShopUI();
-    this._setupTradeUI();
   }
 
   _setupChatInput() {
