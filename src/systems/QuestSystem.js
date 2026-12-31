@@ -1,6 +1,13 @@
 import { QUESTS, QUEST_LABELS, QUEST_NPC_TYPES } from '../data/quests.js';
 import { ProgressionSystem } from './ProgressionSystem.js';
 
+// Default quest IDs preserved across prestige resets.
+// Empty by default so bonus encounters like `quest-planet` (the planet guardian)
+// can be replayed after prestiging. Callers that want specific quests to stay
+// completed across a cycle can pass `{ preserveQuests: [...] }` to
+// `prestigeResetQuests()`.
+export const DEFAULT_NON_PRESTIGE_QUESTS = Object.freeze([]);
+
 // Tracks messenger-style delivery quest progress. Drives the checklist UI and
 // hands out the next dialogue step to the DialogueSystem.
 export class QuestSystem {
@@ -303,10 +310,16 @@ export class QuestSystem {
     return this.getPrestigeStatus().available;
   }
 
-  // Prestige: reset every street quest (quest-planet excluded) so they can be
-  // replayed. Player keeps level, coins, and reputation via ProgressionSystem.
-  // Returns { ok, reason } or { ok: true, questsReset }.
-  prestigeResetQuests() {
+  // Prestige: reset quests so they can be replayed across cycles. Player keeps
+  // level, coins, and reputation via ProgressionSystem.
+  //
+  // Design choice (#95): `quest-planet` is no longer hardcoded out of resets;
+  // `DEFAULT_NON_PRESTIGE_QUESTS` is empty so the planet guardian encounter can
+  // be replayed after prestiging. Callers may pass `{ preserveQuests }` (any
+  // iterable of quest IDs) to keep specific quests completed across a cycle.
+  //
+  // Returns { ok: false, reason } or { ok: true, questsReset }.
+  prestigeResetQuests({ preserveQuests = DEFAULT_NON_PRESTIGE_QUESTS } = {}) {
     if (this.questsCompletedThisCycle < this.PRESTIGE_THRESHOLD) {
       return {
         ok: false,
@@ -314,10 +327,10 @@ export class QuestSystem {
       };
     }
 
+    const excluded = new Set(preserveQuests);
     let reset = 0;
     for (const [id, q] of this.quests) {
-      // quest-planet is a one-off narrative quest — never reset it.
-      if (id === 'quest-planet') continue;
+      if (excluded.has(id)) continue;
       q.completed = false;
       q.currentStepIndex = 0;
       for (const step of q.steps) {
