@@ -19,9 +19,13 @@ registerHooks({
   },
 });
 
-const { SceneSystem } = await import('../../src/systems/SceneSystem.js');
+const {
+  SceneSystem,
+  QUALITY_STORAGE_KEY,
+  setQualityOverride,
+} = await import('../../src/systems/SceneSystem.js');
 
-const STORAGE_KEY = 'planetwood.forceQuality';
+const STORAGE_KEY = QUALITY_STORAGE_KEY;
 
 function createMockStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -242,4 +246,194 @@ test('falls back to WebGL and hardware heuristics when no override is set', () =
     ),
     true
   );
+});
+
+test('invalid query param falls through to valid localStorage override', () => {
+  const result = withEnv(
+    {
+      search: '?quality=ultra',
+      storage: createMockStorage({ [STORAGE_KEY]: 'low' }),
+      doc: createMockDocument({ renderer: 'NVIDIA GeForce RTX 4090', vendor: 'NVIDIA' }),
+    },
+    detectLowEnd
+  );
+  assert.equal(result, true);
+});
+
+test('invalid localStorage value falls through to heuristics', () => {
+  const highEndResult = withEnv(
+    {
+      storage: createMockStorage({ [STORAGE_KEY]: 'medium' }),
+      doc: createMockDocument({ renderer: 'NVIDIA GeForce RTX 4090', vendor: 'NVIDIA' }),
+    },
+    detectLowEnd
+  );
+  assert.equal(highEndResult, false);
+
+  const softwareResult = withEnv(
+    {
+      storage: createMockStorage({ [STORAGE_KEY]: 'invalid' }),
+      doc: createMockDocument({ unmaskedRenderer: 'Google SwiftShader', unmaskedVendor: 'Google' }),
+    },
+    detectLowEnd
+  );
+  assert.equal(softwareResult, true);
+});
+
+test('override values are trimmed and matched case-insensitively', () => {
+  const queryResult = withEnv(
+    {
+      search: '?quality=%20HIGH%20',
+      doc: createMockDocument({ unmaskedRenderer: 'Google SwiftShader', unmaskedVendor: 'Google' }),
+    },
+    detectLowEnd
+  );
+  assert.equal(queryResult, false);
+
+  const storageResult = withEnv(
+    {
+      storage: createMockStorage({ [STORAGE_KEY]: '  Low  ' }),
+      doc: createMockDocument({ renderer: 'NVIDIA GeForce RTX 4090', vendor: 'NVIDIA' }),
+    },
+    detectLowEnd
+  );
+  assert.equal(storageResult, true);
+});
+
+test('throwing localStorage.getItem falls back safely to heuristics', () => {
+  const throwingStorage = {
+    getItem() {
+      throw new Error('SecurityError: access denied');
+    },
+    setItem() {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem() {
+      throw new Error('SecurityError: access denied');
+    },
+  };
+
+  assert.equal(
+    withEnv(
+      {
+        storage: throwingStorage,
+        doc: createMockDocument({ renderer: 'NVIDIA GeForce RTX 3080', vendor: 'NVIDIA' }),
+      },
+      detectLowEnd
+    ),
+    false
+  );
+
+  assert.equal(
+    withEnv(
+      {
+        storage: throwingStorage,
+        doc: createMockDocument({ unmaskedRenderer: 'llvmpipe', unmaskedVendor: 'Mesa' }),
+      },
+      detectLowEnd
+    ),
+    true
+  );
+});
+
+test('throwing window.localStorage getter still honors URL query override', () => {
+  const win = { location: { search: '?quality=high' } };
+  Object.defineProperty(win, 'localStorage', {
+    get() {
+      throw new Error('SecurityError: localStorage blocked');
+    },
+  });
+
+  const restorers = [
+    defineGlobal('window', { value: win, writable: true }),
+    defineGlobal('document', {
+      value: createMockDocument({ unmaskedRenderer: 'Google SwiftShader', unmaskedVendor: 'Google' }),
+      writable: true,
+    }),
+    defineGlobal('navigator', { value: { hardwareConcurrency: 2, deviceMemory: 2 }, writable: true }),
+  ];
+  try {
+    assert.equal(detectLowEnd(), false);
+    assert.equal(setQualityOverride('low'), false);
+  } finally {
+    for (let i = restorers.length - 1; i >= 0; i--) restorers[i]();
+  }
+});
+
+test('missing navigator.deviceMemory and missing navigator do not throw', () => {
+  assert.equal(
+    withEnv(
+      { navigator: { hardwareConcurrency: 8 } },
+      detectLowEnd
+    ),
+    false
+  );
+
+  assert.equal(
+    withEnv(
+      { navigator: { hardwareConcurrency: 2 } },
+      detectLowEnd
+    ),
+    true
+  );
+
+  assert.equal(
+    withEnv(
+      { navigator: undefined },
+      detectLowEnd
+    ),
+    false
+  );
+});
+
+test('missing document falls back safely to hardware heuristics', () => {
+  assert.equal(
+    withEnv(
+      { doc: undefined, navigator: { hardwareConcurrency: 8, deviceMemory: 16 } },
+      detectLowEnd
+    ),
+    false
+  );
+
+  assert.equal(
+    withEnv(
+      { doc: undefined, navigator: { hardwareConcurrency: 2, deviceMemory: 16 } },
+      detectLowEnd
+    ),
+    true
+  );
+});
+
+test('setQualityOverride persists, normalizes, clears, and rejects invalid modes', () => {
+  const storage = createMockStorage();
+  withEnv({ storage }, () => {
+    const instance = Object.create(SceneSystem.prototype);
+
+    assert.equal(setQualityOverride('LOW'), true);
+    assert.equal(storage.getItem(STORAGE_KEY), 'low');
+    assert.equal(detectLowEnd(), true);
+
+    assert.equal(instance.setQualityOverride('  High '), true);
+    assert.equal(storage.getItem(STORAGE_KEY), 'high');
+    assert.equal(detectLowEnd(), false);
+
+    assert.equal(setQualityOverride('ultra'), false);
+    assert.equal(setQualityOverride(123), false);
+    assert.equal(storage.getItem(STORAGE_KEY), 'high');
+
+    assert.equal(setQualityOverride('auto'), true);
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+
+    setQualityOverride('low');
+    assert.equal(setQualityOverride(null), true);
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+
+    setQualityOverride('low');
+    assert.equal(setQualityOverride(undefined), true);
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+
+    setQualityOverride('low');
+    assert.equal(setQualityOverride(''), true);
+    assert.equal(storage.getItem(STORAGE_KEY), null);
+  });
 });
