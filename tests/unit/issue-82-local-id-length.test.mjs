@@ -205,3 +205,84 @@ test('binary state message shorter than or equal to localIDLength is dropped wit
   assert.equal(getDecodeCalls(), 0, 'short or prefix-only binary frames must not invoke RealmData.decode');
   assert.equal(sys.clients.size, 0);
 });
+
+test('welcome message sets localID and localIDLength, enabling valid binary packet parsing', async () => {
+  await ensureRealmDataLoaded();
+  resetDecodeCalls();
+  const origLocalStorage = globalThis.localStorage;
+  const stored = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => stored.get(k) ?? null,
+    setItem: (k, v) => stored.set(k, v),
+    removeItem: (k) => stored.delete(k),
+  };
+  try {
+    const sys = createHarness();
+    let requestedRoom = null;
+    sys._requestRoom = (room, rejoinId) => { requestedRoom = { room, rejoinId }; };
+
+    // Empty id should not initialize localIDLength
+    sys._message({ data: JSON.stringify({ id: '' }) });
+    assert.equal(sys.localIDLength, 0);
+
+    // Valid welcome initializes localID and localIDLength
+    sys._message({ data: JSON.stringify({ id: 'hero-1' }) });
+    assert.equal(sys.localID, 'hero-1');
+    assert.equal(sys.localIDLength, 6);
+    assert.ok(requestedRoom);
+
+    // Valid binary frame with 6-byte peer id adds the client and avatar
+    const addPacket = encodeBinaryStatePacket('peer-2', { p: [1, 2, 3], r: [0, 0.5, 0] });
+    sys._message({ data: addPacket });
+    assert.equal(getDecodeCalls(), 1);
+    assert.equal(sys.clients.has('peer-2'), true);
+    assert.equal(sys.players.has('peer-2'), true);
+    assert.deepEqual(sys.clients.get('peer-2').p, [1, 2, 3]);
+
+    // Subsequent WebSocket binary frame updates the client
+    const updatePacket = encodeBinaryStatePacket('peer-2', { p: [7, 8, 9], r: [0, 1, 0] });
+    sys._message({ data: updatePacket });
+    assert.equal(getDecodeCalls(), 2);
+    assert.deepEqual(sys.clients.get('peer-2').p, [7, 8, 9]);
+
+    // WebRTC data channel binary frame updates the same client
+    const dc = {};
+    sys._setupDataChannel('peer-2', dc);
+    const dcPacket = encodeBinaryStatePacket('peer-2', { p: [10, 11, 12], r: [1, 0, 0] });
+    dc.onmessage({ data: dcPacket });
+    assert.equal(getDecodeCalls(), 3);
+    assert.deepEqual(sys.clients.get('peer-2').p, [10, 11, 12]);
+  } finally {
+    globalThis.localStorage = origLocalStorage;
+  }
+});
+
+test('truncated, null, or negative-localIDLength packets are dropped without mutating existing clients', async () => {
+  await ensureRealmDataLoaded();
+  resetDecodeCalls();
+  const sys = createHarness();
+  sys.localID = 'self-1';
+  sys.localIDLength = 6;
+  const existing = { p: [5, 5, 5], r: [0, 0, 0], lastSeenAt: 1234 };
+  sys.clients.set('peer-9', existing);
+
+  const dc = {};
+  sys._setupDataChannel('peer-9', dc);
+
+  const truncated = new TextEncoder().encode('peer-').buffer; // length 5 < 6
+  const exactPrefix = new TextEncoder().encode('peer-9').buffer; // length 6 === 6
+
+  for (const data of [truncated, exactPrefix, null, undefined, { notBuffer: true }]) {
+    sys._message({ data });
+    dc.onmessage({ data });
+  }
+
+  // Negative localIDLength must also drop valid-length frames
+  sys.localIDLength = -1;
+  const validPacket = encodeBinaryStatePacket('peer-9', { p: [99, 99, 99], r: [0, 0, 0] });
+  sys._message({ data: validPacket });
+  dc.onmessage({ data: validPacket });
+
+  assert.equal(getDecodeCalls(), 0, 'invalid/truncated/negative-length frames must not call RealmData.decode');
+  assert.deepEqual(sys.clients.get('peer-9'), { p: [5, 5, 5], r: [0, 0, 0], lastSeenAt: 1234 });
+});
