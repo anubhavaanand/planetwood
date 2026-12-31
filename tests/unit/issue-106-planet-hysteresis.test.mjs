@@ -91,3 +91,55 @@ test('exits planet scene only when crossing below EXIT_PLANET_Z (150)', () => {
   assert.equal(shouldBeInPlanetScene(true, 149), false);
   assert.equal(shouldBeInPlanetScene(true, 0), false);
 });
+
+test('prevents rapid toggling when oscillating between 158 and 161', () => {
+  const { shouldBeInPlanetScene } = loadPlanetHysteresis();
+  const pathZ = [158, 161, 158, 161, 159, 160, 158, 161, 158];
+  let inPlanet = false;
+  let transitions = 0;
+
+  for (const z of pathZ) {
+    const next = shouldBeInPlanetScene(inPlanet, z);
+    if (next !== inPlanet) transitions += 1;
+    inPlanet = next;
+  }
+
+  assert.equal(inPlanet, true, 'Player should remain on planet after crossing 161');
+  assert.equal(transitions, 1, 'Expected only one transition into planet scene');
+});
+
+test('handles exact boundary values 150 and 160 deterministically', () => {
+  const { shouldBeInPlanetScene, ENTER_PLANET_Z, EXIT_PLANET_Z } = loadPlanetHysteresis();
+  // On street: exact 150 and exact 160 both remain on street (enter requires strictly > 160).
+  assert.equal(shouldBeInPlanetScene(false, EXIT_PLANET_Z), false);
+  assert.equal(shouldBeInPlanetScene(false, ENTER_PLANET_Z), false);
+  // On planet: exact 150 and exact 160 both remain on planet (exit requires strictly < 150).
+  assert.equal(shouldBeInPlanetScene(true, EXIT_PLANET_Z), true);
+  assert.equal(shouldBeInPlanetScene(true, ENTER_PLANET_Z), true);
+});
+
+test('preserves current scene state for NaN, undefined, and non-finite z values', () => {
+  const { shouldBeInPlanetScene } = loadPlanetHysteresis();
+  const invalidValues = [NaN, undefined, null, Infinity, -Infinity, '161'];
+
+  for (const value of invalidValues) {
+    assert.equal(
+      shouldBeInPlanetScene(false, value),
+      false,
+      `Expected street state preserved for z=${String(value)}`
+    );
+    assert.equal(
+      shouldBeInPlanetScene(true, value),
+      true,
+      `Expected planet state preserved for z=${String(value)}`
+    );
+  }
+});
+
+test('animate loop delegates transition check to shouldBeInPlanetScene', () => {
+  assert.match(
+    mainSource,
+    /const\s+nextInPlanetScene\s*=\s*shouldBeInPlanetScene\(\s*inPlanetScene\s*,\s*playerZ\s*\);/
+  );
+  assert.doesNotMatch(mainSource, /playerZ\s*>\s*160|playerZ\s*<=\s*160/);
+});
