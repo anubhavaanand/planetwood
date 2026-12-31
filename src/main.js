@@ -71,7 +71,8 @@ let gameState = 'loading';
 // Tutorial state — persisted so returning players skip or shorten it.
 const TUTORIAL_STORAGE_KEY = 'planetwood.tutorialComplete';
 let tutorialNpc = null; // the highlighted first NPC for the guaranteed interaction
-let tutorialMarker = null; // visual indicator (CSS2DObject) above the tutorial NPC
+let tutorialMarker = null; // visual indicator DOM element above the tutorial NPC
+let tutorialMarkerLabel = null; // CSS2DObject wrapping tutorialMarker in the scene graph
 
 // Tutorial dialogue — teaches movement, interaction, and delivery rewards.
 const TUTORIAL_TEXTS = [
@@ -742,9 +743,9 @@ function startTutorial() {
     border: '2px solid #fcd436',
     backdropFilter: 'blur(4px)',
   });
-  const markerLabel = new CSS2DObject(tutorialMarker);
-  markerLabel.position.set(0, 3.6, 0);
-  tutorialNpc.group.add(markerLabel);
+  tutorialMarkerLabel = new CSS2DObject(tutorialMarker);
+  tutorialMarkerLabel.position.set(0, 3.6, 0);
+  tutorialNpc.group.add(tutorialMarkerLabel);
 
   // Guarantee the floating E prompt is visible for this NPC.
   ui.setInteractPromptVisible(tutorialNpc, true);
@@ -794,10 +795,33 @@ function renderTutorialText() {
  * playing state. Subsequent visits skip the tutorial.
  */
 function completeTutorial() {
+  if (tutorialMarkerLabel) {
+    if (tutorialMarkerLabel.parent && typeof tutorialMarkerLabel.parent.remove === 'function') {
+      tutorialMarkerLabel.parent.remove(tutorialMarkerLabel);
+    } else if (tutorialNpc && tutorialNpc.group && typeof tutorialNpc.group.remove === 'function') {
+      tutorialNpc.group.remove(tutorialMarkerLabel);
+    }
+    tutorialMarkerLabel = null;
+  } else if (tutorialMarker && tutorialNpc && tutorialNpc.group && typeof tutorialNpc.group.traverse === 'function') {
+    const staleLabels = [];
+    tutorialNpc.group.traverse((child) => {
+      if (child && child.element === tutorialMarker) {
+        staleLabels.push(child);
+      }
+    });
+    for (const label of staleLabels) {
+      if (label.parent && typeof label.parent.remove === 'function') {
+        label.parent.remove(label);
+      } else if (typeof tutorialNpc.group.remove === 'function') {
+        tutorialNpc.group.remove(label);
+      }
+    }
+  }
   if (tutorialMarker && tutorialMarker.parentNode) {
     tutorialMarker.parentNode.removeChild(tutorialMarker);
   }
   tutorialMarker = null;
+  tutorialMarkerLabel = null;
   tutorialNpc = null;
   dialogueSys.close();
 
