@@ -147,7 +147,8 @@ export class DailyRewardSystem {
   load() {
     const state = _readStorage();
     if (state) {
-      this.lastLoginDate = _toUTCDayKey(state.lastLoginDate);
+      this.lastLoginDate =
+        typeof state.lastLoginDate === 'string' ? _toUTCDayKey(state.lastLoginDate) : null;
       this.streak =
         typeof state.streak === 'number' && Number.isFinite(state.streak) && state.streak >= 0
           ? Math.floor(state.streak)
