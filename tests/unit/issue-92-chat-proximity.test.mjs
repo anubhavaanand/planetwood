@@ -68,5 +68,53 @@ describe('ChatSystem proximity checks (issue #92)', () => {
       assert.deepEqual(chat.getVisibleMessages({ x: 0 }), []);
       assert.deepEqual(chat.getVisibleMessages({ z: 0 }), []);
     });
+
+    it('returns empty array when there are no messages', () => {
+      const chat = new ChatSystem({ proximityRadius: 20 });
+      assert.deepEqual(chat.getVisibleMessages({ x: 0, z: 0 }), []);
+    });
+
+    it('still delivers messages from valid origin (0,0)', () => {
+      const chat = new ChatSystem({ proximityRadius: 10 });
+      const atOrigin = { id: 'origin', text: 'hello from 0,0', senderPosition: { x: 0, z: 0 } };
+      chat.addMessage(atOrigin);
+
+      assert.deepEqual(chat.getVisibleMessages({ x: 0, z: 0 }), [atOrigin]);
+      assert.deepEqual(chat.getVisibleMessages({ x: 6, z: 8 }), [atOrigin]);
+      assert.deepEqual(chat.getVisibleMessages({ x: 10.01, z: 0 }), []);
+    });
+
+    it('excludes messages with Infinity, -Infinity, or non-numeric coordinates', () => {
+      const chat = new ChatSystem({ proximityRadius: 20 });
+      chat.addMessage({ id: 'inf-x', text: 'inf', senderPosition: { x: Infinity, z: 0 } });
+      chat.addMessage({ id: 'ninf-z', text: '-inf', senderPosition: { x: 0, z: -Infinity } });
+      chat.addMessage({ id: 'str-x', text: 'str', senderPosition: { x: '0', z: 0 } });
+      chat.addMessage({ id: 'str-z', text: 'str', senderPosition: { x: 0, z: '0' } });
+      chat.addMessage({ id: 'null-entry', text: 'none' });
+      chat.messages.push(null);
+
+      assert.deepEqual(chat.getVisibleMessages({ x: 0, z: 0 }), []);
+    });
+  });
+
+  describe('edge cases', () => {
+    it('handles exact proximityRadius boundary inclusively and rejects just beyond', () => {
+      const chat = new ChatSystem({ proximityRadius: 5 });
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: 5, z: 0 }), true);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: 3, z: 4 }), true);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: -3, z: -4 }), true);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: 5.001, z: 0 }), false);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: 3, z: 4.001 }), false);
+    });
+
+    it('rejects Infinity, -Infinity, and non-numeric coordinates in isInRange', () => {
+      const chat = new ChatSystem({ proximityRadius: 20 });
+      assert.equal(chat.isInRange({ x: Infinity, z: 0 }, { x: 0, z: 0 }), false);
+      assert.equal(chat.isInRange({ x: 0, z: -Infinity }, { x: 0, z: 0 }), false);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: Infinity, z: 0 }), false);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: 0, z: -Infinity }), false);
+      assert.equal(chat.isInRange({ x: '0', z: '0' }, { x: 0, z: 0 }), false);
+      assert.equal(chat.isInRange({ x: 0, z: 0 }, { x: null, z: null }), false);
+    });
   });
 });
