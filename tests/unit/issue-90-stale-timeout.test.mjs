@@ -47,4 +47,55 @@ describe('shouldEvictStaleClient', () => {
     assert.equal(shouldEvictStaleClient(now - 4_000, now, 5_000), false);
     assert.equal(shouldEvictStaleClient(now - 5_001, now, 5_000), true);
   });
+
+  it('handles exact boundary timestamps strictly (> timeoutMs)', () => {
+    assert.equal(shouldEvictStaleClient(now - 9_999, now), false);
+    assert.equal(shouldEvictStaleClient(now - 10_000, now), false);
+    assert.equal(shouldEvictStaleClient(now - 10_001, now), true);
+  });
+
+  it('keeps fresh clients and clients slightly ahead due to clock skew', () => {
+    assert.equal(shouldEvictStaleClient(now, now), false);
+    assert.equal(shouldEvictStaleClient(now - 50, now), false);
+    assert.equal(shouldEvictStaleClient(now + 2_000, now), false);
+  });
+
+  it('evicts clients well past the 10s timeout', () => {
+    assert.equal(shouldEvictStaleClient(now - 15_000, now), true);
+    assert.equal(shouldEvictStaleClient(now - 60_000, now), true);
+    assert.equal(shouldEvictStaleClient(0, now), true);
+  });
+
+  it('returns false for missing, null, or non-finite lastSeen values', () => {
+    for (const invalidLastSeen of [
+      undefined,
+      null,
+      NaN,
+      Infinity,
+      -Infinity,
+      '',
+      String(now - 60_000),
+      {},
+    ]) {
+      assert.equal(
+        shouldEvictStaleClient(invalidLastSeen, now),
+        false,
+        `expected invalid lastSeen ${String(invalidLastSeen)} not to evict`
+      );
+    }
+  });
+
+  it('returns false for invalid now or negative/non-finite timeoutMs', () => {
+    assert.equal(shouldEvictStaleClient(now - 60_000, NaN), false);
+    assert.equal(shouldEvictStaleClient(now - 60_000, undefined), true);
+    assert.equal(shouldEvictStaleClient(now - 60_000, Infinity), false);
+    assert.equal(shouldEvictStaleClient(now - 60_000, now, -1), false);
+    assert.equal(shouldEvictStaleClient(now - 60_000, now, NaN), false);
+    assert.equal(shouldEvictStaleClient(now - 60_000, now, Infinity), false);
+  });
+
+  it('supports zero timeoutMs cleanly', () => {
+    assert.equal(shouldEvictStaleClient(now, now, 0), false);
+    assert.equal(shouldEvictStaleClient(now - 1, now, 0), true);
+  });
 });
