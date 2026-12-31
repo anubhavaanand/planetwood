@@ -10,6 +10,15 @@
 // which avoids allocating/decompressing attacker-controlled bytes.
 export const MAX_BINARY_PAYLOAD_BYTES = 64 * 1024;
 
+// Maximum serialized UTF-8 byte size for a WebRTC signaling `signal.payload.data`
+// object. 16 KiB comfortably fits SDP offers/answers and ICE candidates while
+// blocking oversized signaling payloads used for DoS.
+export const MAX_SIGNAL_DATA_BYTES = 16 * 1024;
+
+// Maximum nesting depth for a WebRTC signaling `signal.payload.data` object.
+// Legitimate SDP/candidate envelopes are depth 2; 4 allows modest headroom.
+export const MAX_SIGNAL_DATA_DEPTH = 4;
+
 // Maximum length applied to any single string field (after sanitization).
 const MAX_STRING_LENGTH = 1024;
 
@@ -108,7 +117,7 @@ const schemas = {
     additionalProperties: false,
   },
 
-  // WebRTC signal: { type: 'signal', payload: { to: string, data: any } }
+  // WebRTC signal: { type: 'signal', payload: { to: string, data?: object } }
   signal: {
     type: 'object',
     required: ['type', 'payload'],
@@ -119,7 +128,11 @@ const schemas = {
         required: ['to'],
         properties: {
           to: { type: 'string', minLength: 1, maxLength: 64 },
-          data: {}, // opaque signaling payload, not deeply validated
+          data: {
+            type: 'object',
+            maxDepth: MAX_SIGNAL_DATA_DEPTH,
+            maxBytes: MAX_SIGNAL_DATA_BYTES,
+          },
         },
         additionalProperties: false,
       },
@@ -151,7 +164,7 @@ const schemas = {
 // ---------------------------------------------------------------------------
 // Lightweight JSON-schema validator (subset: type, required, properties,
 // items, minItems, maxItems, minLength, maxLength, minimum, maximum, enum,
-// additionalProperties).
+// additionalProperties, maxDepth, maxBytes).
 // ---------------------------------------------------------------------------
 
 const TYPE_CHECKS = {
@@ -172,11 +185,104 @@ function checkType(value, expected) {
   return check ? check(value) : true;
 }
 
+function measureJsonBounds(value, maxBytes, maxDepth) {
+  const ancestors = new Set();
+  let bytes = 0;
+
+  function addBytes(n) {
+    bytes += n;
+    return maxBytes !== undefined && bytes > maxBytes;
+  }
+
+  function walk(node, depth) {
+    if (node === null || node === undefined) {
+      return addBytes(4) ? 'maxBytes' : null;
+    }
+
+    const t = typeof node;
+    if (t === 'boolean') {
+      return addBytes(node ? 4 : 5) ? 'maxBytes' : null;
+    }
+    if (t === 'number') {
+      const len = Number.isFinite(node) ? String(node).length : 4;
+      return addBytes(len) ? 'maxBytes' : null;
+    }
+    if (t === 'string') {
+      // Fast lower-bound check before JSON-escaping and counting UTF-8 bytes.
+      if (maxBytes !== undefined && bytes + node.length + 2 > maxBytes) {
+        return 'maxBytes';
+      }
+      return addBytes(Buffer.byteLength(JSON.stringify(node), 'utf8')) ? 'maxBytes' : null;
+    }
+    if (t !== 'object') {
+      return 'unsupportedType';
+    }
+
+    if (maxDepth !== undefined && depth > maxDepth) {
+      return 'maxDepth';
+    }
+    if (ancestors.has(node)) {
+      return 'circular';
+    }
+    ancestors.add(node);
+
+    try {
+      if (Array.isArray(node)) {
+        if (addBytes(2)) return 'maxBytes'; // []
+        for (let i = 0; i < node.length; i++) {
+          if (i > 0 && addBytes(1)) return 'maxBytes'; // ,
+          const err = walk(node[i], depth + 1);
+          if (err) return err;
+        }
+        return null;
+      }
+
+      if (addBytes(2)) return 'maxBytes'; // {}
+      let first = true;
+      for (const key of Object.keys(node)) {
+        const propVal = node[key];
+        if (propVal === undefined || typeof propVal === 'function' || typeof propVal === 'symbol') {
+          continue;
+        }
+        if (!first && addBytes(1)) return 'maxBytes'; // ,
+        first = false;
+        if (maxBytes !== undefined && bytes + key.length + 3 > maxBytes) {
+          return 'maxBytes';
+        }
+        if (addBytes(Buffer.byteLength(JSON.stringify(key), 'utf8') + 1)) {
+          return 'maxBytes'; // "key":
+        }
+        const err = walk(propVal, depth + 1);
+        if (err) return err;
+      }
+      return null;
+    } finally {
+      ancestors.delete(node);
+    }
+  }
+
+  return walk(value, 1);
+}
+
 function validateValue(value, schema, path, errors) {
   // type
   if (schema.type && !checkType(value, schema.type)) {
     errors.push(`${path}: expected type ${schema.type}`);
     return; // stop deeper checks on type mismatch
+  }
+
+  // serialized size / depth bounds
+  if (schema.maxDepth !== undefined || schema.maxBytes !== undefined) {
+    const reason = measureJsonBounds(value, schema.maxBytes, schema.maxDepth);
+    if (reason === 'maxDepth') {
+      errors.push(`${path}: nesting depth exceeds maxDepth ${schema.maxDepth}`);
+    } else if (reason === 'maxBytes') {
+      errors.push(`${path}: serialized size exceeds maxBytes ${schema.maxBytes}`);
+    } else if (reason === 'circular') {
+      errors.push(`${path}: circular reference not allowed`);
+    } else if (reason === 'unsupportedType') {
+      errors.push(`${path}: contains unsupported non-JSON value`);
+    }
   }
 
   // enum
