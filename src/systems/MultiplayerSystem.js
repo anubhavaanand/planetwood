@@ -224,6 +224,14 @@ export class MultiplayerSystem {
   _message(event) {
     try {
       if (typeof event.data !== 'string') {
+        if (
+          this.localIDLength <= 0 ||
+          !event.data ||
+          typeof event.data.byteLength !== 'number' ||
+          event.data.byteLength <= this.localIDLength
+        ) {
+          return;
+        }
         const decoder = new TextDecoder();
         const localIdStr = decoder.decode(event.data.slice(0, this.localIDLength));
         const msg = RealmData.decode(new Uint8Array(event.data.slice(this.localIDLength)));
@@ -480,6 +488,14 @@ export class MultiplayerSystem {
         return;
       }
       // Binary protobuf state sync: [localID bytes][RealmData bytes]
+      if (
+        this.localIDLength <= 0 ||
+        !event.data ||
+        typeof event.data.byteLength !== 'number' ||
+        event.data.byteLength <= this.localIDLength
+      ) {
+        return;
+      }
       try {
         const decoder = new TextDecoder();
         const localIdStr = decoder.decode(event.data.slice(0, this.localIDLength));
