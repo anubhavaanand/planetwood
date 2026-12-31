@@ -12,6 +12,7 @@ import {
 } from './config/tls.js';
 import { logger } from './utils/logger.js';
 import { getClientIp } from './utils/clientIp.js';
+import { encodeOnceAndBroadcast, frameWithId } from './utils/broadcast.js';
 import { sendError, ErrorCodes } from './middleware/errors.js';
 import { authenticateUpgrade, generateToken, verifyToken } from './middleware/auth.js';
 import { checkLimit } from './middleware/rateLimit.js';
@@ -193,7 +194,7 @@ function getOrCreateRoom(name) {
 }
 
 function sendProtobufToClient(client, dataObj) {
-  if (!RealmData) return;
+  if (!RealmData || !client?.ws || client.ws.readyState !== 1) return;
   const verification = RealmData.verify(dataObj);
   if (verification) {
     if (process.env.NODE_ENV !== 'production') {
@@ -203,33 +204,26 @@ function sendProtobufToClient(client, dataObj) {
   }
   const msg = RealmData.create(dataObj);
   const bytes = RealmData.encode(msg).finish();
-  const prefix = new TextEncoder().encode(client.id);
-  const combined = new Uint8Array(prefix.length + bytes.length);
-  combined.set(prefix, 0);
-  combined.set(bytes, prefix.length);
-  if (client.ws.readyState === 1) client.ws.send(combined);
+  client.ws.send(frameWithId(client.id, bytes));
 }
 
 function broadcastRealmData(room, excludeId, dataObj) {
-  if (!RealmData) return;
-  const verification = RealmData.verify(dataObj);
-  if (verification) {
-    if (process.env.NODE_ENV !== 'production') {
-      logger.warn('protobuf verify error', { requestId: excludeId, verification });
-    }
-    return;
-  }
-  const msg = RealmData.create(dataObj);
-  const bytes = RealmData.encode(msg).finish();
-  for (const [id, client] of room.clients) {
-    if (id !== excludeId && client.ws.readyState === 1) {
-      const prefix = new TextEncoder().encode(id);
-      const combined = new Uint8Array(prefix.length + bytes.length);
-      combined.set(prefix, 0);
-      combined.set(bytes, prefix.length);
-      client.ws.send(combined);
-    }
-  }
+  if (!RealmData || !room) return;
+  encodeOnceAndBroadcast(
+    room.clients,
+    () => {
+      const verification = RealmData.verify(dataObj);
+      if (verification) {
+        if (process.env.NODE_ENV !== 'production') {
+          logger.warn('protobuf verify error', { requestId: excludeId, verification });
+        }
+        return null;
+      }
+      const msg = RealmData.create(dataObj);
+      return RealmData.encode(msg).finish();
+    },
+    excludeId
+  );
 }
 
 /**
