@@ -7,6 +7,81 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { MaterialSystem } from './MaterialSystem.js';
 
+export const QUALITY_STORAGE_KEY = 'planetwood.forceQuality';
+export const QUALITY_QUERY_PARAM = 'quality';
+
+function normalizeQualityMode(value) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'low' || normalized === 'high' ? normalized : null;
+}
+
+function getSafeStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) return window.localStorage;
+  } catch { /* window.localStorage getter may throw in restricted contexts */ }
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage) return localStorage;
+  } catch { /* localStorage getter may throw in restricted contexts */ }
+  return null;
+}
+
+function readQualityOverride() {
+  // URL query parameter takes precedence, but an invalid value falls through
+  // to localStorage and then heuristics instead of blocking them.
+  try {
+    const search = typeof window !== 'undefined' ? window.location?.search : undefined;
+    if (typeof search === 'string' && search) {
+      const fromQuery = normalizeQualityMode(new URLSearchParams(search).get(QUALITY_QUERY_PARAM));
+      if (fromQuery) return fromQuery;
+    }
+  } catch { /* window.location / URLSearchParams unavailable */ }
+
+  try {
+    const storage = getSafeStorage();
+    if (storage) {
+      const fromStorage = normalizeQualityMode(storage.getItem(QUALITY_STORAGE_KEY));
+      if (fromStorage) return fromStorage;
+    }
+  } catch { /* localStorage unavailable (private mode / blocked) */ }
+
+  return null;
+}
+
+/**
+ * Persist or clear the user's explicit rendering quality override.
+ * Accepts 'low', 'high', or 'auto' / null / undefined / '' to clear.
+ * Returns true if storage was updated, or false if invalid or unavailable.
+ */
+export function setQualityOverride(mode) {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+
+  const isClear =
+    mode === null ||
+    mode === undefined ||
+    (typeof mode === 'string' && (mode.trim() === '' || mode.trim().toLowerCase() === 'auto'));
+
+  if (isClear) {
+    try {
+      storage.removeItem(QUALITY_STORAGE_KEY);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const normalized = normalizeQualityMode(mode);
+  if (!normalized) return false;
+
+  try {
+    storage.setItem(QUALITY_STORAGE_KEY, normalized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SceneSystem {
   constructor(container) {
     this.scene = new THREE.Scene();
@@ -95,6 +170,10 @@ export class SceneSystem {
     this._setupFpsCounter();
   }
 
+  setQualityOverride(mode) {
+    return setQualityOverride(mode);
+  }
+
   _detectLowEndDevice() {
     // Heuristic for integrated/low-end GPUs (e.g., Intel Iris Plus, UHD) and for
     // software rasterizers (SwiftShader / llvmpipe), which are the slowest path of all.
@@ -105,43 +184,50 @@ export class SceneSystem {
     // isLowEnd false on a pure-CPU rasterizer, enabling full-res bloom + PCF soft
     // shadows and dragging the game down to ~1 FPS.
     //
-    // Operators can force the tier (e.g. for CI or for a weak GPU we do not recognise):
+    // Operators and users can force the tier (e.g. for CI or for a misclassified GPU):
     //   localStorage.setItem('planetwood.forceQuality', 'low' | 'high')
     //   ?quality=low  /  ?quality=high   (URL query, takes precedence)
-    try {
-      const forced = new URLSearchParams(window.location.search).get('quality')
-        || window.localStorage.getItem('planetwood.forceQuality');
-      if (forced === 'low') return true;
-      if (forced === 'high') return false;
-    } catch { /* localStorage unavailable (private mode) */ }
+    const override = readQualityOverride();
+    if (override === 'low') return true;
+    if (override === 'high') return false;
 
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-    if (!gl) return true;
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      let gl = null;
+      try {
+        const canvas = document.createElement('canvas');
+        gl = canvas?.getContext?.('webgl') || canvas?.getContext?.('experimental-webgl') || null;
+      } catch {
+        return true;
+      }
+      if (!gl) return true;
 
-    let renderer = gl.getParameter(gl.RENDERER) || '';
-    let vendor = gl.getParameter(gl.VENDOR) || '';
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    if (dbg) {
-      renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || renderer;
-      vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || vendor;
+      let renderer = gl.getParameter(gl.RENDERER) || '';
+      let vendor = gl.getParameter(gl.VENDOR) || '';
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        renderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || renderer;
+        vendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || vendor;
+      }
+      const combined = `${renderer} ${vendor}`.toLowerCase();
+
+      // Software rasterizers: always low-end.
+      const softwareKeywords = [
+        'swiftshader', 'llvmpipe', 'softpipe', 'software rasterizer', 'software',
+        'mesa offscreen', 'microsoft basic render', 'basic render driver',
+      ];
+      if (softwareKeywords.some(k => combined.includes(k))) return true;
+
+      const lowEndKeywords = ['iris plus', 'uhd', 'hd graphics', 'integrated', 'intel hd', 'intel(r) hd'];
+      if (lowEndKeywords.some(k => combined.includes(k))) return true;
     }
-    const combined = `${renderer} ${vendor}`.toLowerCase();
 
-    // Software rasterizers: always low-end.
-    const softwareKeywords = [
-      'swiftshader', 'llvmpipe', 'softpipe', 'software rasterizer', 'software',
-      'mesa offscreen', 'microsoft basic render', 'basic render driver',
-    ];
-    if (softwareKeywords.some(k => combined.includes(k))) return true;
-
-    const lowEndKeywords = ['iris plus', 'uhd', 'hd graphics', 'integrated', 'intel hd', 'intel(r) hd'];
-    if (lowEndKeywords.some(k => combined.includes(k))) return true;
-
-    // Low core count / low memory also implies a weak device.
-    const cores = navigator.hardwareConcurrency || 8;
-    if (cores && cores <= 2) return true;
-    if (navigator.deviceMemory && navigator.deviceMemory <= 4) return true;
+    // Low core count / low memory also implies a weak device (guarded for
+    // environments like Safari/Firefox that omit navigator.deviceMemory).
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const cores = nav?.hardwareConcurrency;
+    if (typeof cores === 'number' && cores > 0 && cores <= 2) return true;
+    const memory = nav?.deviceMemory;
+    if (typeof memory === 'number' && memory > 0 && memory <= 4) return true;
     return false;
   }
 
