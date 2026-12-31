@@ -39,6 +39,10 @@ const BUCKET_CONFIGS = {
   chat:       { capacity: 5,  refillRatePerSecond: 5 / 60 },
 };
 
+const CLEANUP_INTERVAL_MS = 60 * 1000;
+const BUCKET_TTL_MS = 5 * 60 * 1000;
+const MAX_BUCKETS = 10_000;
+
 const buckets = new Map();
 
 function getBucket(identifier, bucketType) {
@@ -47,10 +51,19 @@ function getBucket(identifier, bucketType) {
     throw new Error(`Unknown rate limit bucket type: ${bucketType}`);
   }
   let bucket = buckets.get(identifier);
-  if (!bucket) {
-    bucket = new TokenBucket(config.capacity, config.refillRatePerSecond);
+  if (bucket) {
+    // Refresh insertion order so the Map stays ordered from LRU (oldest) to MRU (newest).
+    buckets.delete(identifier);
     buckets.set(identifier, bucket);
+    return bucket;
   }
+  while (buckets.size >= MAX_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+  }
+  bucket = new TokenBucket(config.capacity, config.refillRatePerSecond);
+  buckets.set(identifier, bucket);
   return bucket;
 }
 
@@ -60,27 +73,51 @@ function getBucket(identifier, bucketType) {
  *
  * @param {string} identifier - rate limit key (IP address, client ID, etc.)
  * @param {'connection' | 'message' | 'chat'} bucketType
- * @returns {{ allowed: true } | { allowed: false, retryAfter: number }}
+ * @returns {{ allowed: true, remaining: number } | { allowed: false, retryAfter: number }}
  */
 export function checkLimit(identifier, bucketType) {
   const bucket = getBucket(identifier, bucketType);
   return bucket.consume();
 }
 
-// Cleanup old buckets periodically (every 5 min).
-// Buckets idle for more than 30 min are evicted to prevent unbounded growth.
-const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
-const BUCKET_TTL_MS = 30 * 60 * 1000;
-
-function cleanupBuckets() {
-  const now = Date.now();
+// Cleanup old buckets periodically (every 1 min).
+// Buckets idle for more than 5 min are evicted, and a hard cap prevents
+// unbounded memory growth under a flood of unique keys.
+function cleanupBuckets(now = Date.now()) {
+  let removed = 0;
   for (const [key, bucket] of buckets.entries()) {
     if (now - bucket.lastRefill > BUCKET_TTL_MS) {
       buckets.delete(key);
+      removed += 1;
     }
   }
+  while (buckets.size > MAX_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
+    removed += 1;
+  }
+  return removed;
 }
 
-setInterval(cleanupBuckets, CLEANUP_INTERVAL_MS);
+function getBucketCount() {
+  return buckets.size;
+}
 
-export { BUCKET_CONFIGS, TokenBucket };
+function resetBuckets() {
+  buckets.clear();
+}
+
+const cleanupTimer = setInterval(cleanupBuckets, CLEANUP_INTERVAL_MS);
+cleanupTimer.unref?.();
+
+export {
+  BUCKET_CONFIGS,
+  BUCKET_TTL_MS,
+  CLEANUP_INTERVAL_MS,
+  MAX_BUCKETS,
+  TokenBucket,
+  cleanupBuckets,
+  getBucketCount,
+  resetBuckets,
+};
