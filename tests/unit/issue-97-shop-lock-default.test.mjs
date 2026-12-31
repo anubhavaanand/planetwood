@@ -121,3 +121,110 @@ test('missing getSlotRequirements method falls back to default tier hint without
     assert.match(lockHintText, /Reach Friend tier to unlock shoes/);
   }
 });
+
+test('unlinked avatarCustomization (undefined) fails closed for reputation-locked slots', () => {
+  const { grid } = createShopHarness({
+    slot: 'hair',
+    progressionSys: { level: 20, coins: 1000 },
+    avatarCustomization: undefined,
+  });
+
+  assert.ok(grid.children.length > 0, 'expected hair slot items to render');
+  for (const card of grid.children) {
+    const { button, lockHintText } = getCardParts(card);
+    assert.equal(button.textContent, 'Reputation locked');
+    assert.equal(button.disabled, true);
+    assert.match(lockHintText, /Reach Friend tier to unlock hair/);
+  }
+});
+
+test('linked avatarCustomization returning true keeps unlocked items accessible', () => {
+  const { grid } = createShopHarness({
+    slot: 'hair',
+    progressionSys: { level: 2, coins: 40 },
+    avatarCustomization: {
+      isOwned: (id) => id === 'hair1',
+      isSlotUnlocked: () => true,
+      getSlotRequirements: () => null,
+    },
+  });
+
+  const byLabel = new Map(grid.children.map((card) => {
+    const parts = getCardParts(card);
+    return [parts.label, parts];
+  }));
+
+  const freeOwned = byLabel.get('Short Cut');
+  assert.equal(freeOwned.lockHintText, '');
+  assert.equal(freeOwned.button.textContent, 'Equip');
+  assert.equal(freeOwned.costText, 'Owned');
+
+  const affordableItem = byLabel.get('Messy Bun');
+  assert.equal(affordableItem.lockHintText, '');
+  assert.equal(affordableItem.button.textContent, 'Buy');
+  assert.equal(affordableItem.button.disabled, false);
+
+  const lockedByLevelOrCoins = byLabel.get('Mohawk');
+  assert.equal(lockedByLevelOrCoins.lockHintText, '');
+  assert.equal(lockedByLevelOrCoins.button.textContent, 'Locked');
+  assert.equal(lockedByLevelOrCoins.button.disabled, true);
+});
+
+test('linked avatarCustomization returning false locks slot with required tier hint', () => {
+  const { grid } = createShopHarness({
+    slot: 'shoes',
+    progressionSys: { level: 20, coins: 1000 },
+    avatarCustomization: {
+      isOwned: () => false,
+      isSlotUnlocked: () => false,
+      getSlotRequirements: () => ({ slot: 'shoes', minTier: 'Confidant', minRep: 50 }),
+    },
+  });
+
+  assert.ok(grid.children.length > 0, 'expected shoes slot items to render');
+  for (const card of grid.children) {
+    const { button, lockHintText } = getCardParts(card);
+    assert.equal(button.textContent, 'Reputation locked');
+    assert.equal(button.disabled, true);
+    assert.match(lockHintText, /Reach Confidant tier to unlock shoes/);
+  }
+});
+
+test('non-true isSlotUnlocked return values and non-function value fail closed', () => {
+  for (const avatarCustomization of [
+    { isOwned: () => false, isSlotUnlocked: () => undefined, getSlotRequirements: () => null },
+    { isOwned: () => false, isSlotUnlocked: () => null, getSlotRequirements: () => null },
+    { isOwned: () => false, isSlotUnlocked: () => 'unlocked', getSlotRequirements: () => null },
+    { isOwned: () => false, isSlotUnlocked: () => 1, getSlotRequirements: () => null },
+    { isOwned: () => false, isSlotUnlocked: true, getSlotRequirements: () => null },
+  ]) {
+    const { grid } = createShopHarness({
+      slot: 'top',
+      progressionSys: { level: 20, coins: 1000 },
+      avatarCustomization,
+    });
+    assert.ok(grid.children.length > 0);
+    for (const card of grid.children) {
+      const { button } = getCardParts(card);
+      assert.equal(button.textContent, 'Reputation locked');
+      assert.equal(button.disabled, true);
+    }
+  }
+});
+
+test('missing isOwned method treats items as unowned without throwing', () => {
+  const { grid } = createShopHarness({
+    slot: 'hair',
+    progressionSys: { level: 20, coins: 1000 },
+    avatarCustomization: {
+      isSlotUnlocked: () => true,
+      getSlotRequirements: () => null,
+    },
+  });
+
+  assert.ok(grid.children.length > 0);
+  const firstItem = getCardParts(grid.children[0]);
+  assert.equal(firstItem.costText, '0 coins');
+  assert.equal(firstItem.button.textContent, 'Buy');
+  assert.equal(firstItem.button.disabled, false);
+});
