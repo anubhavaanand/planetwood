@@ -47,6 +47,7 @@ export class QuestSystem {
           choices: s.choices,
           extraData: s.extraData,
           completed: false,
+          skipped: false,
         })),
       });
     }
@@ -61,7 +62,7 @@ export class QuestSystem {
         // find all quest steps pointing at this npc type
         for (const q of this.quests.values()) {
           for (const step of q.steps) {
-            if (step.npc === type && !step.completed) {
+            if (step.npc === type && !step.completed && !step.skipped) {
               // mark first uncompleted step of each quest as "available" to this npc
               const existing = this.activeNpcs.get(type);
               if (!existing) {
@@ -77,30 +78,73 @@ export class QuestSystem {
 
   // Resolve a next step after a player choice. Finds the step by id in the
   // given quest, sets it as the NPC's current step, and returns the step data
-  // for the DialogueSystem to render. Also tracks which branch was taken,
-  // applies branch-specific reputation rewards, and marks non-chosen branch
-  // steps as completed so linear progression doesn't traverse them.
+  // for the DialogueSystem to render. Marks only the answered choice step as
+  // completed, records unchosen branch steps distinctly with `skipped = true`
+  // (never `completed = true`), persists branch metadata per choice step, and
+  // applies branch-specific reputation rewards once per decision.
   selectNextStep(questId, nextStepId, branchTag) {
     const q = this.quests.get(questId);
-    if (!q) return null;
-    const step = q.steps.find(s => s.id === nextStepId);
-    if (!step) return null;
+    if (!q || !nextStepId) return null;
+    const targetIndex = q.steps.findIndex((s) => s.id === nextStepId);
+    if (targetIndex === -1) return null;
+    const step = q.steps[targetIndex];
 
-    // Track which branch was taken (persistent flag for later steps/dialogue).
-    if (branchTag) {
-      const flags = this.branchFlags.get(questId) || {};
-      flags.branch = branchTag;
-      flags.branchStep = step.id;
-      this.branchFlags.set(questId, flags);
+    // Identify the choice step that owns this branch decision.
+    const currentStep = q.steps[q.currentStepIndex];
+    const choiceStep = currentStep?.choices?.some((c) => c.nextStep === nextStepId)
+      ? currentStep
+      : q.steps.find((s) => s.choices?.some((c) => c.nextStep === nextStepId)) || currentStep;
+
+    const matchingChoices = Array.isArray(choiceStep?.choices)
+      ? choiceStep.choices.filter((c) => c.nextStep === nextStepId)
+      : [];
+    // If the choice step defines choices for this target step and the caller
+    // passed a mismatched branchTag, reject without mutating state.
+    if (
+      branchTag &&
+      matchingChoices.length > 0 &&
+      !matchingChoices.some((c) => c.tag === branchTag)
+    ) {
+      return null;
+    }
+
+    const chosenChoice =
+      matchingChoices.find((c) => !branchTag || c.tag === branchTag) || null;
+    const resolvedBranchTag = branchTag || chosenChoice?.tag;
+    const choiceKey = choiceStep?.id;
+
+    // Guard against repeat selection on the same choice step:
+    // - Same branch/step: return the recorded step idempotently (no duplicate rewards).
+    // - Different branch: reject so an already-decided choice cannot be overwritten.
+    const existingFlags = this.branchFlags.get(questId) || {};
+    const existingChoices = existingFlags.choices || {};
+    if (choiceKey && existingChoices[choiceKey]) {
+      const recorded = existingChoices[choiceKey];
+      const recordedStep = q.steps.find((s) => s.id === recorded.chosenStep);
+      if (!recordedStep) return null;
+      if (
+        recorded.chosenStep === nextStepId &&
+        (!resolvedBranchTag || recorded.branch === resolvedBranchTag)
+      ) {
+        return {
+          id: recordedStep.id,
+          texts: this.getStepTexts(questId, recordedStep),
+          choices: recordedStep.choices,
+          extraData: recordedStep.extraData,
+          questId: q.id,
+          npcType: recordedStep.npc,
+          branchTag: recorded.branch ?? undefined,
+        };
+      }
+      return null;
     }
 
     // Handle item receipt/delivery for the choice step, since completeStep
     // is not called for steps with choices (DialogueSystem uses onStepChoice).
-    const currentStep = q.steps[q.currentStepIndex];
-    const modelJustReceived = currentStep?.extraData?.receiveModel;
+    const modelJustReceived = choiceStep?.extraData?.receiveModel;
     if (modelJustReceived && this.onItemReceived) {
-      this.onItemReceived(currentStep.extraData, currentStep.id, questId);
-      this.carriedQuests.set(modelJustReceived, { stepId: currentStep.id, questId });
+      this.onItemReceived(choiceStep.extraData, choiceStep.id, questId);
+      this.carriedQuests.set(modelJustReceived, { stepId: choiceStep.id, questId });
     }
     if (this.onItemDelivered) {
       const toDeliver = [];
@@ -121,25 +165,109 @@ export class QuestSystem {
       apologize: { npcType: 'office-worker', amount: 10 },
       silent: null,
     };
-    const reward = branchRewards[branchTag];
+    const reward = branchRewards[resolvedBranchTag];
     if (reward && this.progressionSys) {
       this.progressionSys.addReputation(reward.npcType, reward.amount);
     }
 
-    // Mark steps on non-chosen branches as completed so the checklist and
-    // linear progression don't traverse steps the player will never see.
-    // A step is skipped if it is the target, the terminal step (reachable
-    // from any branch), or belongs to the same branch as the choice.
-    const targetIndex = q.steps.findIndex(s => s.id === nextStepId);
-    if (targetIndex !== -1) {
-      q.steps.forEach((s, i) => {
-        const isSameBranch = s.branch && s.branch === branchTag;
-        if (i !== targetIndex && i !== q.steps.length - 1 && !isSameBranch && !s.completed) {
-          s.completed = true;
-        }
-      });
-      q.currentStepIndex = targetIndex;
+    // Identify unchosen choices/steps for this decision.
+    const unchosenChoices = Array.isArray(choiceStep?.choices)
+      ? choiceStep.choices.filter((c) => c.nextStep !== nextStepId)
+      : [];
+    const unchosenChoiceStepIds = unchosenChoices
+      .map((c) => c.nextStep)
+      .filter(Boolean);
+    const unchosenBranchTags = unchosenChoices
+      .map((c) => c.tag)
+      .filter(Boolean);
+
+    // Mark only the answered choice step as completed. The target step remains
+    // uncompleted so DialogueSystem/interact can render it and let the player play it.
+    if (choiceStep && choiceStep.id !== step.id) {
+      choiceStep.completed = true;
+      choiceStep.skipped = false;
     }
+    step.completed = false;
+    step.skipped = false;
+
+    // Mark unchosen branch steps as `skipped = true` while keeping
+    // `completed = false` so they are never falsely reported as completed.
+    // Stop untagged continuation scanning at the next downstream choice step
+    // (or the terminal step) to preserve multi-choice quests.
+    const unchosenStepSet = new Set(unchosenChoiceStepIds);
+    const unchosenTagSet = new Set(unchosenBranchTags);
+    const choiceStepIndex = choiceStep ? q.steps.indexOf(choiceStep) : -1;
+    const terminalIndex = q.steps.length - 1;
+    const nextChoiceIndex =
+      choiceStepIndex !== -1
+        ? q.steps.findIndex(
+            (s, i) => i > choiceStepIndex && Array.isArray(s.choices) && s.choices.length > 0
+          )
+        : -1;
+    const branchEndIndex = nextChoiceIndex !== -1 ? nextChoiceIndex : terminalIndex;
+    const skippedStepIds = [];
+    let inUnchosenRun = false;
+
+    q.steps.forEach((s, i) => {
+      if (i === targetIndex || i === terminalIndex || s === choiceStep) {
+        if (i === targetIndex) inUnchosenRun = false;
+        return;
+      }
+
+      const isSameBranch = resolvedBranchTag && s.branch && s.branch === resolvedBranchTag;
+      if (isSameBranch) {
+        inUnchosenRun = false;
+        return;
+      }
+
+      const isExplicitUnchosen =
+        unchosenStepSet.has(s.id) || (s.branch && unchosenTagSet.has(s.branch));
+      const isUnchosenContinuation =
+        !s.branch &&
+        choiceStepIndex !== -1 &&
+        i > choiceStepIndex &&
+        i < branchEndIndex &&
+        inUnchosenRun;
+
+      if (isExplicitUnchosen || isUnchosenContinuation) {
+        inUnchosenRun = true;
+        if (!s.completed) {
+          s.skipped = true;
+          skippedStepIds.push(s.id);
+        }
+      } else if (choiceStepIndex !== -1 && i > choiceStepIndex && i < branchEndIndex) {
+        inUnchosenRun = false;
+      }
+    });
+
+    // Persist branch tracking flags (plain JSON-serializable values).
+    const flags = {
+      ...existingFlags,
+      choices: {
+        ...existingChoices,
+      },
+    };
+    if (resolvedBranchTag) {
+      flags.branch = resolvedBranchTag;
+      flags.branchStep = step.id;
+    }
+    if (choiceKey) {
+      flags.choices[choiceKey] = {
+        branch: resolvedBranchTag ?? null,
+        chosenStep: step.id,
+        unchosenBranches: [...unchosenBranchTags],
+        unchosenSteps: [...new Set([...unchosenChoiceStepIds, ...skippedStepIds])],
+      };
+    }
+    flags.unchosenBranches = [
+      ...new Set([...(flags.unchosenBranches || []), ...unchosenBranchTags]),
+    ];
+    flags.unchosenSteps = [
+      ...new Set([...(flags.unchosenSteps || []), ...unchosenChoiceStepIds, ...skippedStepIds]),
+    ];
+    this.branchFlags.set(questId, flags);
+
+    q.currentStepIndex = targetIndex;
 
     // Find the NPC associated with this step's npc type
     const npc = this.activeNpcs.get(step.npc);
@@ -149,6 +277,10 @@ export class QuestSystem {
       npc.displayName = npc.displayName || step.npc;
     }
 
+    if (this.ui?.setQuests) {
+      this.ui.setQuests(this.quests);
+    }
+
     return {
       id: step.id,
       texts: this.getStepTexts(questId, step),
@@ -156,7 +288,7 @@ export class QuestSystem {
       extraData: step.extraData,
       questId: q.id,
       npcType: step.npc,
-      branchTag,
+      branchTag: resolvedBranchTag,
     };
   }
 
@@ -187,7 +319,7 @@ export class QuestSystem {
     for (const q of this.quests.values()) {
       if (q.completed) continue;
       const step = q.steps[q.currentStepIndex];
-      if (!step || step.completed) continue;
+      if (!step || step.completed || step.skipped) continue;
       if (step.npc !== type) continue;
 
       // attach quest context to npc for the dialogue system
@@ -252,10 +384,10 @@ export class QuestSystem {
         this.ui.onQuestCompleted(q.id, reward);
       }
     } else {
-      // Skip any steps already marked completed (e.g. non-chosen branch steps
-      // marked during selectNextStep) so linear progression doesn't get stuck.
+      // Skip any steps already completed or skipped (e.g. non-chosen branch
+      // steps marked during selectNextStep) so linear progression doesn't get stuck.
       let nextIdx = q.currentStepIndex;
-      while (nextIdx < q.steps.length && q.steps[nextIdx].completed) {
+      while (nextIdx < q.steps.length && (q.steps[nextIdx].completed || q.steps[nextIdx].skipped)) {
         nextIdx++;
       }
       if (nextIdx >= q.steps.length) {
@@ -281,7 +413,8 @@ export class QuestSystem {
     const q = this.quests.get(questId);
     if (!q) return null;
     const done = q.steps.filter((s) => s.completed).length;
-    return { total: q.steps.length, done, completed: q.completed };
+    const skipped = q.steps.filter((s) => s.skipped).length;
+    return { total: q.steps.length, done, skipped, completed: q.completed };
   }
 
   getActiveStep(questId) {
@@ -335,7 +468,9 @@ export class QuestSystem {
       q.currentStepIndex = 0;
       for (const step of q.steps) {
         step.completed = false;
+        step.skipped = false;
       }
+      this.branchFlags.delete(id);
       reset++;
     }
 
