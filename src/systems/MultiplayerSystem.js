@@ -230,6 +230,10 @@ export class MultiplayerSystem {
         const keys = Object.keys(msg);
         const client = this.clients.get(localIdStr);
         if (client) {
+          const now = Date.now();
+          client.lastSeenAt = now;
+          const avatar = this.players.get(localIdStr);
+          if (avatar) avatar.lastSeenAt = now;
           keys.forEach(k => {
             if (msg[k] instanceof Array && msg[k].length === 0) return;
             client[k] = msg[k];
@@ -483,7 +487,10 @@ export class MultiplayerSystem {
         const keys = Object.keys(msg);
         const client = this.clients.get(localIdStr);
         if (client) {
-          client.lastSeenAt = Date.now();
+          const now = Date.now();
+          client.lastSeenAt = now;
+          const avatar = this.players.get(localIdStr);
+          if (avatar) avatar.lastSeenAt = now;
           keys.forEach(k => {
             if (msg[k] instanceof Array && msg[k].length === 0) return;
             client[k] = msg[k];
@@ -572,7 +579,10 @@ export class MultiplayerSystem {
     if (msg.type === 'state') {
       const client = this.clients.get(peerId);
       if (client) {
-        client.lastSeenAt = Date.now();
+        const now = Date.now();
+        client.lastSeenAt = now;
+        const avatar = this.players.get(peerId);
+        if (avatar) avatar.lastSeenAt = now;
         if (msg.p) client.p = msg.p;
         if (msg.r) client.r = msg.r;
         if (msg.animation !== undefined) client.animation = msg.animation;
@@ -634,6 +644,7 @@ export class MultiplayerSystem {
       displayName: data.tag || 'Player',
       position,
     });
+    avatar.lastSeenAt = Date.now();
 
     this.scene.add(avatar.group);
     this.players.set(id, avatar);
@@ -776,7 +787,7 @@ export class MultiplayerSystem {
   update(delta) {
     const now = Date.now();
     for (const [id, avatar] of this.players) {
-      if (now - (avatar.lastSeenAt || 0) > 3000) {
+      if (now - (avatar.lastSeenAt ?? 0) > 3000) {
         this._removeClient(id);
         continue;
       }
