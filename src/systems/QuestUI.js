@@ -14,6 +14,7 @@ export class QuestUI {
     this.onQuestCompleted = null;
     this.onPrestigeUnlocked = null;
     this._prestigeAvailable = false; // () => void, fired when 5+ street quests complete
+    this._prestigeConfirmOpen = false;
 
     this._buildSidebar();
     this._buildChecklistPanel();
@@ -84,6 +85,7 @@ export class QuestUI {
     // Prestige activate button — shown when endgame is unlocked.
     const prestigeBtn = document.createElement('button');
     prestigeBtn.id = 'checklist-prestige';
+    prestigeBtn.type = 'button';
     prestigeBtn.textContent = '★ PRESTIGE ★';
     Object.assign(prestigeBtn.style, {
       float: 'right', margin: '0 16px 8px',
@@ -94,12 +96,97 @@ export class QuestUI {
       display: 'none',
     });
     prestigeBtn.setAttribute('aria-label', 'Prestige: reset quests for a lasting multiplier');
+    prestigeBtn.setAttribute('aria-controls', 'checklist-prestige-confirm');
+    prestigeBtn.setAttribute('aria-expanded', 'false');
     prestigeBtn.addEventListener('click', () => {
-      if (confirm('Reset ALL quest progress? This cannot be undone.')) {
-        if (this.onPrestigeActivate) this.onPrestigeActivate();
-      }
+      this._requestPrestigeConfirmation();
     });
     header.appendChild(prestigeBtn);
+
+    // Inline confirmation bar — avoids accidental one-click progress reset
+    // and replaces blocking window.confirm() with a panel-matched prompt.
+    const prestigeConfirm = document.createElement('div');
+    prestigeConfirm.id = 'checklist-prestige-confirm';
+    prestigeConfirm.setAttribute('role', 'alertdialog');
+    prestigeConfirm.setAttribute('aria-label', 'Confirm prestige reset');
+    Object.assign(prestigeConfirm.style, {
+      margin: '10px 16px 0',
+      padding: '10px',
+      background: '#fff3f0',
+      border: '2px solid #333',
+      borderRadius: '6px',
+      boxShadow: '0 3px 0 rgba(0,0,0,0.2)',
+      fontSize: '12px',
+      color: '#1a1a1a',
+      display: 'none',
+    });
+    prestigeConfirm.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._cancelPrestigeConfirmation();
+      }
+    });
+
+    const prestigeConfirmMsg = document.createElement('div');
+    prestigeConfirmMsg.textContent = 'Reset ALL quest progress? This cannot be undone.';
+    Object.assign(prestigeConfirmMsg.style, {
+      fontWeight: '700',
+      marginBottom: '8px',
+      lineHeight: '1.4',
+    });
+
+    const prestigeConfirmActions = document.createElement('div');
+    Object.assign(prestigeConfirmActions.style, {
+      display: 'flex',
+      gap: '8px',
+      justifyContent: 'flex-end',
+    });
+
+    const prestigeConfirmCancelBtn = document.createElement('button');
+    prestigeConfirmCancelBtn.id = 'checklist-prestige-cancel';
+    prestigeConfirmCancelBtn.type = 'button';
+    prestigeConfirmCancelBtn.textContent = 'Cancel';
+    prestigeConfirmCancelBtn.setAttribute('aria-label', 'Cancel prestige reset');
+    Object.assign(prestigeConfirmCancelBtn.style, {
+      padding: '5px 10px',
+      fontSize: '12px',
+      fontWeight: '700',
+      color: '#1a1a1a',
+      background: '#e8e8e8',
+      border: '2px solid #333',
+      borderRadius: '5px',
+      cursor: 'pointer',
+      fontFamily: "'Courier New', Courier, monospace",
+    });
+    prestigeConfirmCancelBtn.addEventListener('click', () => {
+      this._cancelPrestigeConfirmation();
+    });
+
+    const prestigeConfirmYesBtn = document.createElement('button');
+    prestigeConfirmYesBtn.id = 'checklist-prestige-confirm-yes';
+    prestigeConfirmYesBtn.type = 'button';
+    prestigeConfirmYesBtn.textContent = 'Confirm Reset';
+    prestigeConfirmYesBtn.setAttribute('aria-label', 'Confirm resetting all quest progress');
+    Object.assign(prestigeConfirmYesBtn.style, {
+      padding: '5px 10px',
+      fontSize: '12px',
+      fontWeight: '700',
+      color: '#fff',
+      background: '#c25959',
+      border: '2px solid #333',
+      borderRadius: '5px',
+      cursor: 'pointer',
+      fontFamily: "'Courier New', Courier, monospace",
+    });
+    prestigeConfirmYesBtn.addEventListener('click', () => {
+      this._confirmPrestige();
+    });
+
+    prestigeConfirmActions.appendChild(prestigeConfirmCancelBtn);
+    prestigeConfirmActions.appendChild(prestigeConfirmYesBtn);
+    prestigeConfirm.appendChild(prestigeConfirmMsg);
+    prestigeConfirm.appendChild(prestigeConfirmActions);
 
     const list = document.createElement('div');
     list.id = 'checklist-list';
@@ -123,6 +210,7 @@ export class QuestUI {
     });
 
     panel.appendChild(header);
+    panel.appendChild(prestigeConfirm);
     panel.appendChild(list);
     panel.appendChild(close);
     document.body.appendChild(panel);
@@ -130,6 +218,9 @@ export class QuestUI {
     this.panel = panel;
     this.list = list;
     this.prestigeBtn = panel.querySelector('#checklist-prestige');
+    this.prestigeConfirm = prestigeConfirm;
+    this.prestigeConfirmYesBtn = prestigeConfirmYesBtn;
+    this.prestigeConfirmCancelBtn = prestigeConfirmCancelBtn;
   }
 
   setQuests(quests) {
@@ -137,11 +228,38 @@ export class QuestUI {
     this._renderList();
   }
 
+  _requestPrestigeConfirmation() {
+    if (!this._prestigeAvailable) return;
+    this._prestigeConfirmOpen = true;
+    if (this.prestigeConfirm) this.prestigeConfirm.style.display = '';
+    if (this.prestigeBtn) this.prestigeBtn.setAttribute('aria-expanded', 'true');
+    // Default focus to Cancel so pressing Enter accidentally does not wipe progress.
+    if (this.prestigeConfirmCancelBtn) this.prestigeConfirmCancelBtn.focus();
+  }
+
+  _cancelPrestigeConfirmation() {
+    this._prestigeConfirmOpen = false;
+    if (this.prestigeConfirm) this.prestigeConfirm.style.display = 'none';
+    if (this.prestigeBtn) this.prestigeBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  _confirmPrestige() {
+    if (!this._prestigeConfirmOpen || !this._prestigeAvailable) {
+      this._cancelPrestigeConfirmation();
+      return;
+    }
+    this._cancelPrestigeConfirmation();
+    if (this.onPrestigeActivate) this.onPrestigeActivate();
+  }
+
   _renderList() {
     this.list.innerHTML = '';
     // Prestige button visible when endgame is unlocked.
     if (this.prestigeBtn) {
       this.prestigeBtn.style.display = this._prestigeAvailable ? '' : 'none';
+    }
+    if (!this._prestigeAvailable && this._prestigeConfirmOpen) {
+      this._cancelPrestigeConfirmation();
     }
     // Endgame indicator: prestige available banner at top of checklist.
     if (this._prestigeAvailable) {
@@ -190,6 +308,7 @@ export class QuestUI {
 
   hidePanel() {
     this.panelOpen = false;
+    this._cancelPrestigeConfirmation();
     this.panel.style.display = 'none';
   }
 
