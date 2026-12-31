@@ -2,6 +2,27 @@ import * as THREE from 'three';
 import { debugWarn } from '../utils/debug.js';
 
 /**
+ * Determine whether a material name should receive the water shader.
+ */
+export function isWaterMaterialName(rawName) {
+  if (typeof rawName !== 'string' || !rawName) return false;
+  const name = rawName.toLowerCase();
+  return name.startsWith('m_water') || name.includes('waterfall') || name.includes('inlet');
+}
+
+/**
+ * Determine whether a material name should receive the grass shader.
+ * Matches explicit grass/leaves materials and grassy terrain (excluding plain terrain).
+ */
+export function isGrassMaterialName(rawName) {
+  if (typeof rawName !== 'string' || !rawName) return false;
+  const name = rawName.toLowerCase();
+  const isGrassOrLeaves = name.includes('grass') || name.includes('leaves');
+  const isGrassyTerrain = name.includes('terrain') && name.includes('grass');
+  return isGrassOrLeaves || isGrassyTerrain;
+}
+
+/**
  * Material & shader system that enhances glTF-loaded materials
  * to match messenger.abeto.co's visual style: colored terrain,
  * emissive VFX, water shaders, grass, and NPC skin tones.
@@ -251,13 +272,11 @@ export class MaterialSystem {
       if (!obj.isMesh) return;
       const mat = obj.material;
       if (!mat || !mat.name) return;
-      const name = mat.name.toLowerCase();
 
-      if (name.startsWith('m_water') || name.includes('waterfall') || name.includes('inlet')) {
-        obj.material = this.waterMaterial;
-      }
-      if (name.includes('grass') || name.includes('leaves') || name.includes('terrain') && name.includes('grass')) {
-        obj.material = this.grassMaterial;
+      if (isWaterMaterialName(mat.name)) {
+        if (this.waterMaterial) obj.material = this.waterMaterial;
+      } else if (isGrassMaterialName(mat.name)) {
+        if (this.grassMaterial) obj.material = this.grassMaterial;
       }
     });
   }
