@@ -161,12 +161,15 @@ async function initCore() {
   updateLoading('Animations loaded', 40);
 
   updateLoading('Loading planet models...', 45);
-  // PlanetSystem builds its arch and planet surface synchronously in the constructor,
-  // so there is no async init() to await (calling a missing init() here threw
-  // "planetSys.init is not a function" and aborted initCore before the street,
-  // NPCs, avatar and title screen were ever created).
-  planetSysReady = true;
-  updateLoading('Planet models loaded', 50);
+  try {
+    await planetSys.init();
+    planetSysReady = true;
+    updateLoading('Planet models loaded', 50);
+  } catch (err) {
+    planetSysReady = false;
+    debugWarn('Failed to initialize planet models:', err?.message || err);
+    updateLoading('Planet models unavailable', 50);
+  }
 
   // Load scene.gltf only to extract the NPC roster (their mesh/skeleton data).
   // The planet itself is NOT added to the scene — we render the street instead.
