@@ -125,3 +125,180 @@ test('_closePeerConnection nulls RTCDataChannel handlers before calling close()'
   assert.equal(dc.onmessage, null);
   assert.equal(sys.dataChannels.has(peerId), false);
 });
+
+test('_closePeerConnection is a safe no-op for missing or null peer entries', () => {
+  const sys = createHarness();
+
+  assert.doesNotThrow(() => sys._closePeerConnection('nonexistent'));
+
+  sys.peerConnections.set('null-peer', null);
+  sys.dataChannels.set('null-peer', null);
+  assert.doesNotThrow(() => sys._closePeerConnection('null-peer'));
+  assert.equal(sys.peerConnections.has('null-peer'), false);
+  assert.equal(sys.dataChannels.has('null-peer'), false);
+});
+
+test('_closePeerConnection handles partial PC and DC objects without close()', () => {
+  const sys = createHarness();
+  const peerId = 'partial-peer';
+  const pc = { onicecandidate: () => {} };
+  const dc = { onmessage: () => {} };
+
+  sys.peerConnections.set(peerId, pc);
+  sys.dataChannels.set(peerId, dc);
+
+  assert.doesNotThrow(() => sys._closePeerConnection(peerId));
+  assert.equal(pc.onicecandidate, null);
+  assert.equal(pc.onconnectionstatechange, null);
+  assert.equal(pc.ondatachannel, null);
+  assert.equal(pc.ontrack, null);
+  assert.equal(dc.onopen, null);
+  assert.equal(dc.onerror, null);
+  assert.equal(dc.onclose, null);
+  assert.equal(dc.onmessage, null);
+  assert.equal(sys.peerConnections.has(peerId), false);
+  assert.equal(sys.dataChannels.has(peerId), false);
+});
+
+test('_closePeerConnection skips close() on already-closed connections while still clearing handlers', () => {
+  const sys = createHarness();
+  let pcCloseCalls = 0;
+  let sigCloseCalls = 0;
+  let dcCloseCalls = 0;
+
+  const closedByConnState = {
+    connectionState: 'closed',
+    signalingState: 'stable',
+    onicecandidate: () => {},
+    onconnectionstatechange: () => {},
+    ondatachannel: () => {},
+    ontrack: () => {},
+    close() { pcCloseCalls += 1; },
+  };
+  const closedBySigState = {
+    connectionState: 'disconnected',
+    signalingState: 'closed',
+    onicecandidate: () => {},
+    onconnectionstatechange: () => {},
+    ondatachannel: () => {},
+    ontrack: () => {},
+    close() { sigCloseCalls += 1; },
+  };
+  const closedDc = {
+    readyState: 'closed',
+    onopen: () => {},
+    onerror: () => {},
+    onclose: () => {},
+    onmessage: () => {},
+    close() { dcCloseCalls += 1; },
+  };
+
+  sys.peerConnections.set('pc-closed', closedByConnState);
+  sys.peerConnections.set('pc-sig-closed', closedBySigState);
+  sys.dataChannels.set('pc-closed', closedDc);
+
+  sys._closePeerConnection('pc-closed');
+  sys._closePeerConnection('pc-sig-closed');
+
+  assert.equal(pcCloseCalls, 0);
+  assert.equal(sigCloseCalls, 0);
+  assert.equal(dcCloseCalls, 0);
+  assert.equal(closedByConnState.onicecandidate, null);
+  assert.equal(closedByConnState.onconnectionstatechange, null);
+  assert.equal(closedByConnState.ondatachannel, null);
+  assert.equal(closedByConnState.ontrack, null);
+  assert.equal(closedBySigState.onicecandidate, null);
+  assert.equal(closedBySigState.ondatachannel, null);
+  assert.equal(closedDc.onopen, null);
+  assert.equal(closedDc.onerror, null);
+  assert.equal(closedDc.onclose, null);
+  assert.equal(closedDc.onmessage, null);
+});
+
+test('_closePeerConnection is safe on double close and clears fallback timers', () => {
+  const sys = createHarness();
+  const peerId = 'double-close-peer';
+  let pcCloseCalls = 0;
+  let dcCloseCalls = 0;
+  let timerFired = false;
+
+  const timer = setTimeout(() => { timerFired = true; }, 50);
+  const pc = {
+    connectionState: 'connected',
+    signalingState: 'stable',
+    onicecandidate: () => {},
+    onconnectionstatechange: () => {},
+    ondatachannel: () => {},
+    ontrack: () => {},
+    close() {
+      pcCloseCalls += 1;
+      this.connectionState = 'closed';
+      this.signalingState = 'closed';
+    },
+  };
+  const dc = {
+    readyState: 'open',
+    onopen: () => {},
+    onerror: () => {},
+    onclose: () => {},
+    onmessage: () => {},
+    close() {
+      dcCloseCalls += 1;
+      this.readyState = 'closed';
+    },
+  };
+
+  sys.p2pEstablished.add(peerId);
+  sys.p2pFallbackTimers.set(peerId, timer);
+  sys.peerConnections.set(peerId, pc);
+  sys.dataChannels.set(peerId, dc);
+
+  sys._closePeerConnection(peerId);
+  sys._closePeerConnection(peerId);
+
+  assert.equal(pcCloseCalls, 1);
+  assert.equal(dcCloseCalls, 1);
+  assert.equal(sys.p2pFallbackTimers.has(peerId), false);
+  assert.equal(sys.p2pEstablished.has(peerId), false);
+  assert.equal(timerFired, false);
+});
+
+test('_closePeerConnection clears handlers when closing triggers re-entrant close', () => {
+  const sys = createHarness();
+  const peerId = 'reentrant-peer';
+  let pcCloseCalls = 0;
+  let dcCloseCalls = 0;
+
+  const pc = {
+    connectionState: 'connected',
+    signalingState: 'stable',
+    onicecandidate: () => {},
+    onconnectionstatechange: () => {},
+    ondatachannel: () => {},
+    ontrack: () => {},
+    close() {
+      pcCloseCalls += 1;
+      sys._closePeerConnection(peerId);
+    },
+  };
+  const dc = {
+    readyState: 'open',
+    onopen: () => {},
+    onerror: () => {},
+    onclose: () => {},
+    onmessage: () => {},
+    close() {
+      dcCloseCalls += 1;
+      sys._closePeerConnection(peerId);
+    },
+  };
+
+  sys.peerConnections.set(peerId, pc);
+  sys.dataChannels.set(peerId, dc);
+
+  assert.doesNotThrow(() => sys._closePeerConnection(peerId));
+  assert.equal(dcCloseCalls, 1);
+  assert.equal(pcCloseCalls, 1);
+  assert.equal(sys.dataChannels.has(peerId), false);
+  assert.equal(sys.peerConnections.has(peerId), false);
+});
