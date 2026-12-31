@@ -177,6 +177,12 @@ async function initCore() {
   const startPos = new THREE.Vector3(0, 0, -90);
   playerAvatar = new PlayerAvatar({ id: 'local', displayName: 'You', position: startPos });
 
+  // Create and load progression before avatar customization (and unconditionally
+  // outside `if (avatarBones)`) so avatarCustomization.load() has reputation
+  // data for tier gating and downstream systems never receive null.
+  progressionSys = new ProgressionSystem();
+  progressionSys.load();
+
   const avatarBones = animSys.findAvatarBones(animData);
   if (avatarBones) {
     const { bones, skeleton } = animSys.createSkin(avatarBones, 'avatar');
@@ -204,14 +210,9 @@ async function initCore() {
     playerAvatar.playAnimation('idle');
 
     // Avatar customization system — mix-and-match accessories persisted to localStorage.
-    progressionSys = new ProgressionSystem();
-    progressionSys.load();
     avatarCustomization = new AvatarCustomizationSystem(playerAvatar, meshLoader, animSys, animData);
     // progressionSys must be assigned before load() runs, because load() can equip a
-    // saved avatar and the equip path reads progressionSys for tier gating. It is
-    // constructed further down, so create it here first and drop the later duplicate.
-    progressionSys = new ProgressionSystem();
-    progressionSys.load();
+    // saved avatar and the equip path reads progressionSys for tier gating.
     avatarCustomization.progressionSys = progressionSys;
     await avatarCustomization.load();
 
