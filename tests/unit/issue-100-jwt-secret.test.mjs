@@ -165,4 +165,115 @@ describe('JWT_SECRET handling (issue #100)', () => {
     const out = JSON.parse(res.stdout.trim());
     assert.equal(out.rejected, true, 'Forged token signed with known dev constant must be rejected');
   });
+
+  it('fails fast in production when JWT_SECRET is whitespace-only', () => {
+    const res = runWithEnv(
+      { NODE_ENV: 'production', JWT_SECRET: '     \t\n   ' },
+      `await import(${JSON.stringify(authModuleUrl)});`
+    );
+    assert.notEqual(res.status, 0, 'Expected non-zero exit for whitespace-only JWT_SECRET');
+    assert.match(res.stderr, /JWT_SECRET.*required.*production/i);
+  });
+
+  it('fails fast in production when JWT_SECRET is shorter than 32 characters', () => {
+    const res = runWithEnv(
+      { NODE_ENV: 'production', JWT_SECRET: 'a'.repeat(31) },
+      `await import(${JSON.stringify(authModuleUrl)});`
+    );
+    assert.notEqual(res.status, 0, 'Expected non-zero exit for 31-char secret in production');
+    assert.match(res.stderr, /at least 32 characters/i);
+  });
+
+  it('fails fast in production when JWT_SECRET is padded to 32+ chars with whitespace', () => {
+    const res = runWithEnv(
+      { NODE_ENV: 'production', JWT_SECRET: `  ${'b'.repeat(30)}  ` },
+      `await import(${JSON.stringify(authModuleUrl)});`
+    );
+    assert.notEqual(res.status, 0, 'Expected non-zero exit for whitespace-padded short secret');
+    assert.match(res.stderr, /at least 32 characters/i);
+  });
+
+  it('fails fast in production when JWT_SECRET matches default secret with different casing or padding', () => {
+    const res = runWithEnv(
+      { NODE_ENV: 'production', JWT_SECRET: '  PLANETWOOD-DEV-SECRET-CHANGE-IN-PRODUCTION  ' },
+      `await import(${JSON.stringify(authModuleUrl)});`
+    );
+    assert.notEqual(res.status, 0, 'Expected non-zero exit for cased/padded default secret');
+    assert.match(res.stderr, /weak or default/i);
+  });
+
+  it('enforces production validation case-insensitively on NODE_ENV', () => {
+    const res = runWithEnv(
+      { NODE_ENV: 'PRODUCTION', JWT_SECRET: undefined },
+      `await import(${JSON.stringify(authModuleUrl)});`
+    );
+    assert.notEqual(res.status, 0, 'Expected non-zero exit when NODE_ENV=PRODUCTION and secret missing');
+    assert.match(res.stderr, /JWT_SECRET.*required.*production/i);
+  });
+
+  it('accepts a valid strong JWT_SECRET in production and verifies issued tokens', () => {
+    const strongSecret = 'prod-strong-secret-0123456789abcdef-XYZ!';
+    const res = runWithEnv(
+      { NODE_ENV: 'production', JWT_SECRET: strongSecret },
+      `
+      const auth = await import(${JSON.stringify(authModuleUrl)});
+      const token = auth.generateToken({ id: 'p1', displayName: 'Bob', room: 'lobby' });
+      const payload = auth.verifyToken(token);
+      console.log(JSON.stringify({ id: payload.id, displayName: payload.displayName, room: payload.room }));
+      `
+    );
+    assert.equal(res.status, 0, `Expected prod import with strong secret to succeed, stderr: ${res.stderr}`);
+    const out = JSON.parse(res.stdout.trim());
+    assert.deepEqual(out, { id: 'p1', displayName: 'Bob', room: 'lobby' });
+  });
+
+  it('generates distinct ephemeral secrets across non-production processes and logs a warning', () => {
+    const script = `
+      const auth = await import(${JSON.stringify(authModuleUrl)});
+      const token = auth.generateToken({ id: 'd1', displayName: 'Dev', room: 'sandbox' });
+      console.log(JSON.stringify({ token }));
+    `;
+    const res1 = runWithEnv({ NODE_ENV: 'development', JWT_SECRET: undefined }, script);
+    assert.equal(res1.status, 0, `Expected first dev process to succeed, stderr: ${res1.stderr}`);
+    assert.match(res1.stderr, /WARNING.*JWT_SECRET/i);
+    const { token } = JSON.parse(res1.stdout.trim());
+
+    const res2 = runWithEnv(
+      { NODE_ENV: 'development', JWT_SECRET: undefined },
+      `
+      const auth = await import(${JSON.stringify(authModuleUrl)});
+      let rejected = false;
+      try {
+        auth.verifyToken(${JSON.stringify(token)});
+      } catch (err) {
+        rejected = err.code === auth.TokenError.INVALID;
+      }
+      console.log(JSON.stringify({ rejected }));
+      `
+    );
+    assert.equal(res2.status, 0, `Expected second dev process to succeed, stderr: ${res2.stderr}`);
+    const { rejected } = JSON.parse(res2.stdout.trim());
+    assert.equal(rejected, true, 'Token signed in process 1 must fail verification in process 2');
+  });
+
+  it('uses explicit JWT_SECRET in development/test without logging fallback warning', () => {
+    const devSecret = 'custom-dev-secret-value';
+    const res = runWithEnv(
+      { NODE_ENV: 'test', JWT_SECRET: devSecret },
+      `
+      import jwt from 'jsonwebtoken';
+      const auth = await import(${JSON.stringify(authModuleUrl)});
+      const token = auth.generateToken({ id: 't1', displayName: 'Tester', room: 'r1' });
+      const decoded = jwt.verify(token, ${JSON.stringify(devSecret)}, {
+        algorithms: ['HS256'],
+        issuer: 'planetwood-relay',
+        audience: 'planetwood-client',
+      });
+      console.log(JSON.stringify({ id: decoded.id }));
+      `
+    );
+    assert.equal(res.status, 0, `Expected test mode import to succeed, stderr: ${res.stderr}`);
+    assert.doesNotMatch(res.stderr, /WARNING.*JWT_SECRET/i);
+    assert.equal(JSON.parse(res.stdout.trim()).id, 't1');
+  });
 });
