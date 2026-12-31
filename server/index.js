@@ -13,6 +13,11 @@ import {
 import { logger } from './utils/logger.js';
 import { getClientIp } from './utils/clientIp.js';
 import { encodeOnceAndBroadcast, frameWithId } from './utils/broadcast.js';
+import {
+  SERVER_STALE_CLIENT_TIMEOUT_MS,
+  STALE_CLIENT_CLEANUP_INTERVAL_MS,
+  shouldEvictStaleClient,
+} from './utils/clientTimeout.js';
 import { sendError, ErrorCodes } from './middleware/errors.js';
 import { authenticateUpgrade, generateToken, verifyToken } from './middleware/auth.js';
 import { checkLimit } from './middleware/rateLimit.js';
@@ -633,14 +638,15 @@ setInterval(() => {
 }, PING_RATE);
 
 // Cleanup stale clients
-setInterval(() => {
+const staleCleanupInterval = setInterval(() => {
   if (shuttingDown) return;
   const now = Date.now();
   for (const room of rooms.values()) {
     for (const [id, client] of room.clients) {
-      if (now - client.lastSeen > 3000) {
+      if (shouldEvictStaleClient(client.lastSeen, now, SERVER_STALE_CLIENT_TIMEOUT_MS)) {
         client.ws.close();
       }
     }
   }
-}, 5000);
+}, STALE_CLIENT_CLEANUP_INTERVAL_MS);
+staleCleanupInterval.unref?.();
