@@ -3,16 +3,58 @@
 // middleware that reads Authorization: Bearer <token> or ?token=<token>
 // from the WebSocket upgrade request.
 
+import { randomBytes } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('JWT_SECRET environment variable required in production');
+const MIN_JWT_SECRET_LENGTH = 32;
+const KNOWN_WEAK_SECRETS = new Set([
+  'planetwood-dev-secret-change-in-production',
+  'dev-secret',
+  'secret',
+  'changeme',
+  'password',
+  'jwt-secret',
+  'your-secret-key',
+  'your-jwt-secret',
+]);
+
+/**
+ * Resolve and validate JWT_SECRET from the given environment.
+ * Fails fast in production if missing, blank, weak/default, or too short.
+ * In non-production, falls back to an ephemeral cryptographically random secret.
+ * @param {NodeJS.ProcessEnv} [env=process.env]
+ * @returns {string}
+ */
+export function resolveJwtSecret(env = process.env) {
+  const rawSecret = env.JWT_SECRET;
+  const trimmedSecret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
+  const isProduction =
+    typeof env.NODE_ENV === 'string' && env.NODE_ENV.trim().toLowerCase() === 'production';
+
+  if (isProduction) {
+    if (!trimmedSecret) {
+      throw new Error('JWT_SECRET environment variable required in production');
+    }
+    if (KNOWN_WEAK_SECRETS.has(trimmedSecret.toLowerCase())) {
+      throw new Error('JWT_SECRET must not use a known weak or default value in production');
+    }
+    if (trimmedSecret.length < MIN_JWT_SECRET_LENGTH) {
+      throw new Error(`JWT_SECRET must be at least ${MIN_JWT_SECRET_LENGTH} characters in production`);
+    }
+    return trimmedSecret;
   }
-  // Dev fallback
-  JWT_SECRET = 'planetwood-dev-secret-change-in-production';
+
+  if (trimmedSecret) {
+    return trimmedSecret;
+  }
+
+  console.warn(
+    '[auth] WARNING: JWT_SECRET is not set; using an ephemeral random secret for this non-production process.'
+  );
+  return randomBytes(32).toString('hex');
 }
+
+const JWT_SECRET = resolveJwtSecret();
 const JWT_ISSUER = 'planetwood-relay';
 const JWT_AUDIENCE = 'planetwood-client';
 const TOKEN_EXPIRY_SECONDS = 8 * 60 * 60; // 8 hours
