@@ -72,6 +72,7 @@ export class MultiplayerSystem {
 
     this.socket = null;
     this.socketCreated = false;
+    this._closing = false;
     // WebRTC P2P
     this.peerConnections = new Map();
     this.dataChannels = new Map();
@@ -112,6 +113,7 @@ export class MultiplayerSystem {
   }
 
   _createSocket() {
+    this._closing = false;
     let url = this.servers[this.serverIndex];
     // Append auth token as query param if we have one stored.
     if (this.authToken) {
@@ -133,12 +135,15 @@ export class MultiplayerSystem {
   }
 
   _open() {
+    this._closing = false;
     this.serverFirstConnection = false;
     this.connected = true;
     this._onConnect();
   }
 
   _close(force = true, event) {
+    if (this._closing) return;
+    this._closing = true;
     // Extract WebSocket CloseEvent (has numeric .code) from either argument position.
     // onclose passes the CloseEvent as the first argument (force); it may also be
     // passed explicitly as the second argument (event).
