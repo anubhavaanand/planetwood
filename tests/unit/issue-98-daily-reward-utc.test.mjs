@@ -209,4 +209,132 @@ describe('DailyRewardSystem UTC day boundaries (#98)', () => {
     assert.equal(nextDayCheck.available, true);
     assert.equal(nextDayCheck.potentialStreak, 4);
   });
+
+  it('continues streak across year rollover from Dec 31 to Jan 1 UTC', (t) => {
+    seedStorage('2026-12-30', 2);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-31T23:59:00Z') });
+
+    const sys = new DailyRewardSystem();
+    const prog = createProgressionSpy();
+
+    const dec31 = sys.claimDailyReward(prog);
+    assert.ok(dec31);
+    assert.equal(dec31.streak, 1, 'should start at 1 when load() has not been called yet');
+
+    // Now test persisted Dec 31 -> Jan 1 transition
+    seedStorage('2026-12-31', 3);
+    const reloaded = new DailyRewardSystem();
+    reloaded.load();
+    t.mock.timers.setTime(Date.parse('2027-01-01T00:01:00Z'));
+
+    const check = reloaded.checkDailyReward();
+    assert.equal(check.available, true);
+    assert.equal(check.potentialStreak, 4);
+
+    const jan1 = reloaded.claimDailyReward(prog);
+    assert.ok(jan1);
+    assert.equal(jan1.streak, 4);
+    assert.equal(reloaded.getLastLoginDate(), '2027-01-01');
+  });
+
+  it('handles leap day Feb 29 transitions accurately', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2024-02-28T18:00:00Z') });
+
+    const sys = new DailyRewardSystem();
+    const prog = createProgressionSpy();
+
+    assert.equal(sys.claimDailyReward(prog).streak, 1);
+    assert.equal(sys.getLastLoginDate(), '2024-02-28');
+
+    // Leap day Feb 29, 2024
+    t.mock.timers.setTime(Date.parse('2024-02-29T00:01:00Z'));
+    assert.equal(sys.checkDailyReward().potentialStreak, 2);
+    assert.equal(sys.claimDailyReward(prog).streak, 2);
+    assert.equal(sys.getLastLoginDate(), '2024-02-29');
+
+    // Same leap day blocked
+    t.mock.timers.setTime(Date.parse('2024-02-29T23:59:59Z'));
+    assert.equal(sys.checkDailyReward().available, false);
+    assert.equal(sys.claimDailyReward(prog), null);
+
+    // Day after leap day -> Mar 1, 2024
+    t.mock.timers.setTime(Date.parse('2024-03-01T00:00:00Z'));
+    assert.equal(sys.checkDailyReward().potentialStreak, 3);
+    assert.equal(sys.claimDailyReward(prog).streak, 3);
+    assert.equal(sys.getLastLoginDate(), '2024-03-01');
+  });
+
+  it('advances reward availability across 23:59Z to 00:01Z boundary', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-08-20T23:59:00Z') });
+
+    const sys = new DailyRewardSystem();
+    const prog = createProgressionSpy();
+
+    const first = sys.claimDailyReward(prog);
+    assert.ok(first);
+    assert.equal(first.streak, 1);
+    assert.equal(sys.getLastLoginDate(), '2026-08-20');
+
+    // Still 23:59:59Z -> same day
+    t.mock.timers.setTime(Date.parse('2026-08-20T23:59:59Z'));
+    assert.equal(sys.checkDailyReward().available, false);
+    assert.equal(sys.claimDailyReward(prog), null);
+
+    // Two minutes after initial claim -> next UTC day
+    t.mock.timers.setTime(Date.parse('2026-08-21T00:01:00Z'));
+    const nextCheck = sys.checkDailyReward();
+    assert.equal(nextCheck.available, true);
+    assert.equal(nextCheck.potentialStreak, 2);
+
+    const second = sys.claimDailyReward(prog);
+    assert.ok(second);
+    assert.equal(second.streak, 2);
+    assert.equal(sys.getLastLoginDate(), '2026-08-21');
+  });
+
+  it('resets safely for missing or invalid saved dates', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-05-10T12:00:00Z') });
+
+    const invalidValues = [
+      null,
+      undefined,
+      '',
+      'not-a-date',
+      '2026-02-30',
+      '2025-02-29',
+      '2026-02-30T00:00:00Z',
+      '2026/05/09',
+      12345,
+      '1',
+    ];
+
+    for (const badDate of invalidValues) {
+      seedStorage(badDate, 4);
+      const sys = new DailyRewardSystem();
+      const prog = createProgressionSpy();
+
+      const check = sys.checkDailyReward();
+      assert.equal(sys.getLastLoginDate(), null, `invalid date ${String(badDate)} should normalize to null`);
+      assert.equal(check.available, true, `invalid date ${String(badDate)} should be claimable`);
+      assert.equal(check.potentialStreak, 1, `invalid date ${String(badDate)} should reset potentialStreak`);
+
+      const reward = sys.claimDailyReward(prog);
+      assert.ok(reward);
+      assert.equal(reward.streak, 1);
+      assert.equal(sys.getLastLoginDate(), '2026-05-10');
+    }
+
+    // Corrupted JSON in storage
+    globalThis.localStorage.setItem(STORAGE_KEY, '{not-json');
+    const corruptSys = new DailyRewardSystem();
+    assert.equal(corruptSys.checkDailyReward().available, true);
+    assert.equal(corruptSys.checkDailyReward().potentialStreak, 1);
+
+    // Direct invalid assignment bypassing load()
+    const directSys = new DailyRewardSystem();
+    directSys.lastLoginDate = '2026-13-45';
+    directSys.streak = 6;
+    assert.equal(directSys.checkDailyReward().available, true);
+    assert.equal(directSys.checkDailyReward().potentialStreak, 1);
+  });
 });
