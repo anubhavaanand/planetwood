@@ -84,8 +84,19 @@ const TUTORIAL_TEXTS = [
 ];
 let tutorialTextIndex = 0;
 
-// Whether the player is currently on the planet scene (z > 160) vs the street.
+// Hysteresis thresholds for planet/street scene transitions so moving near the
+// boundary does not rapidly toggle scenes.
+const ENTER_PLANET_Z = 160;
+const EXIT_PLANET_Z = 150;
+
+// Whether the player is currently on the planet scene vs the street.
 let inPlanetScene = false;
+
+function shouldBeInPlanetScene(currentlyInPlanet, playerZ) {
+  if (!Number.isFinite(playerZ)) return currentlyInPlanet;
+  if (!currentlyInPlanet) return playerZ > ENTER_PLANET_Z;
+  return playerZ >= EXIT_PLANET_Z;
+}
 
 // Intro dialogue lines (matching the official game's opening).
 const INTRO_LINES = [
@@ -1203,8 +1214,9 @@ function animate() {
   if (canMove && playerAvatar) {
     const playerZ = playerAvatar.group.position.z;
 
-    // Transition to planet scene when crossing z > 160.
-    if (!inPlanetScene && playerZ > 160) {
+    // Transition between street and planet scenes with hysteresis.
+    const nextInPlanetScene = shouldBeInPlanetScene(inPlanetScene, playerZ);
+    if (!inPlanetScene && nextInPlanetScene) {
       inPlanetScene = true;
       streetSys.hide();
       planetSys.show();
@@ -1214,7 +1226,7 @@ function animate() {
       sceneSys.controls.minDistance = 3;
       sceneSys.controls.maxDistance = 40;
       sceneSys.controls.maxPolarAngle = Math.PI / 2;
-    } else if (inPlanetScene && playerZ <= 160) {
+    } else if (inPlanetScene && !nextInPlanetScene) {
       inPlanetScene = false;
       planetSys.hide();
       streetSys.show();
