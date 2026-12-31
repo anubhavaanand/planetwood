@@ -219,3 +219,81 @@ test('completeTutorial is safe when called twice', () => {
   assert.equal(harness.context.tutorialMarkerLabel, null);
   assert.equal(harness.context.tutorialNpc, null);
 });
+
+test('completeTutorial handles missing tutorialNpc safely when marker and label exist', () => {
+  const detachedParent = createMockGroup('detachedParent');
+  const { el, parentNode } = createMockMarkerElement();
+  const label = createMockCSS2DObject(el);
+  detachedParent.add(label);
+
+  const harness = createHarness({ npc: null, marker: el, markerLabel: label });
+
+  assert.doesNotThrow(() => harness.completeTutorial());
+  assert.deepEqual(detachedParent.children, [], 'label should still be removed from its parent');
+  assert.deepEqual(parentNode.removed, [el], 'DOM element should still be removed');
+  assert.equal(harness.context.tutorialMarker, null);
+  assert.equal(harness.context.tutorialMarkerLabel, null);
+  assert.equal(harness.context.tutorialNpc, null);
+  assert.equal(harness.context.gameState, 'playing');
+
+  assert.doesNotThrow(() => harness.completeTutorial());
+});
+
+test('completeTutorial handles missing tutorialNpc, tutorialMarker, and markerLabel safely', () => {
+  const harness = createHarness({ npc: null, marker: null, markerLabel: null });
+
+  assert.doesNotThrow(() => harness.completeTutorial());
+  assert.doesNotThrow(() => harness.completeTutorial());
+
+  assert.equal(harness.context.tutorialMarker, null);
+  assert.equal(harness.context.tutorialMarkerLabel, null);
+  assert.equal(harness.context.tutorialNpc, null);
+  assert.equal(harness.context.gameState, 'playing');
+  assert.equal(harness.stats().dialogueClosed, 2);
+});
+
+test('completeTutorial handles tutorialNpc without group.traverse when markerLabel is missing', () => {
+  const { el, parentNode } = createMockMarkerElement();
+  const harness = createHarness({ npc: { group: null }, marker: el, markerLabel: null });
+
+  assert.doesNotThrow(() => harness.completeTutorial());
+  assert.deepEqual(parentNode.removed, [el], 'DOM element should still be removed');
+  assert.equal(harness.context.tutorialMarker, null);
+  assert.equal(harness.context.tutorialMarkerLabel, null);
+  assert.equal(harness.context.tutorialNpc, null);
+});
+
+test('completeTutorial removes nested CSS2DObject via traverse when markerLabel ref is missing', () => {
+  const group = createMockGroup('root');
+  const childContainer = createMockGroup('headSocket');
+  const { el, parentNode } = createMockMarkerElement();
+  const label = createMockCSS2DObject(el);
+  const sibling = { name: 'hat', parent: null };
+  childContainer.add(sibling);
+  childContainer.add(label);
+  group.add(childContainer);
+
+  const harness = createHarness({ npc: { group }, marker: el, markerLabel: null });
+
+  harness.completeTutorial();
+
+  assert.deepEqual(childContainer.children, [sibling], 'nested CSS2DObject should be removed from its parent');
+  assert.deepEqual(parentNode.removed, [el]);
+  assert.equal(label.parent, null);
+});
+
+test('completeTutorial falls back to tutorialNpc.group.remove when label.parent is null', () => {
+  const group = createMockGroup();
+  const { el, parentNode } = createMockMarkerElement();
+  const label = createMockCSS2DObject(el);
+  group.add(label);
+  label.parent = null;
+
+  const harness = createHarness({ npc: { group }, marker: el, markerLabel: label });
+
+  harness.completeTutorial();
+
+  assert.deepEqual(group.children, [], 'fallback remove should clear CSS2DObject from tutorialNpc.group');
+  assert.deepEqual(parentNode.removed, [el]);
+  assert.equal(harness.context.tutorialMarkerLabel, null);
+});
