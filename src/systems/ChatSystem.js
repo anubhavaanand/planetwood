@@ -23,18 +23,29 @@ export class ChatSystem {
     if (this.onNewMessage) this.onNewMessage(msg);
   }
 
+  hasValidPosition(pos) {
+    return (
+      pos != null &&
+      typeof pos === 'object' &&
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.z)
+    );
+  }
+
   isInRange(posA, posB) {
+    if (!this.hasValidPosition(posA) || !this.hasValidPosition(posB)) {
+      return false;
+    }
     const dx = posA.x - posB.x;
     const dz = posA.z - posB.z;
     return (dx * dx + dz * dz) <= this.proximityRadius * this.proximityRadius;
   }
 
   getVisibleMessages(localPos) {
-    return this.messages.filter(m => {
-      const dx = localPos.x - (m.senderPosition?.x || 0);
-      const dz = localPos.z - (m.senderPosition?.z || 0);
-      return (dx * dx + dz * dz) <= this.proximityRadius * this.proximityRadius;
-    });
+    if (!this.hasValidPosition(localPos)) {
+      return [];
+    }
+    return this.messages.filter(m => this.isInRange(localPos, m?.senderPosition));
   }
 
   setLocalPosition(pos) {
