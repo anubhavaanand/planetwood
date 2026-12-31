@@ -21,15 +21,96 @@ const DAILY_REWARDS = [
 ];
 
 const MAX_STREAK = 7;
+const MS_PER_DAY = 86_400_000;
+const ISO_DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i;
 
-function _todayISO() {
-  return new Date().toISOString().split('T')[0]; // UTC YYYY-MM-DD
+function _isValidCalendarDate(year, month, day) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
 }
 
-function _yesterdayISO() {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
+function _toUTCDayKey(value) {
+  if (value === null || value === undefined) return null;
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+
+    const dayMatch = ISO_DAY_KEY_RE.exec(trimmed);
+    if (dayMatch) {
+      const year = Number(dayMatch[1]);
+      const month = Number(dayMatch[2]);
+      const day = Number(dayMatch[3]);
+      if (!_isValidCalendarDate(year, month, day)) return null;
+      return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+    }
+
+    const dtMatch = ISO_DATETIME_RE.exec(trimmed);
+    if (!dtMatch) return null;
+
+    const year = Number(dtMatch[1]);
+    const month = Number(dtMatch[2]);
+    const day = Number(dtMatch[3]);
+    if (!_isValidCalendarDate(year, month, day)) return null;
+
+    const parsed = Date.parse(trimmed);
+    if (Number.isNaN(parsed)) return null;
+    return new Date(parsed).toISOString().slice(0, 10);
+  }
+
+  if (typeof value === 'number' && !Number.isFinite(value)) return null;
+
+  const date = value instanceof Date ? value : new Date(value);
+  const time = date.getTime();
+  if (Number.isNaN(time)) return null;
+  return date.toISOString().slice(0, 10);
+}
+
+function _utcDayKeyToEpochMs(dayKey) {
+  const match = ISO_DAY_KEY_RE.exec(dayKey);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!_isValidCalendarDate(year, month, day)) return null;
+  return Date.UTC(year, month - 1, day);
+}
+
+function _utcDayDelta(fromKey, toKey) {
+  if (fromKey === null || toKey === null) return null;
+  const fromMs = _utcDayKeyToEpochMs(fromKey);
+  const toMs = _utcDayKeyToEpochMs(toKey);
+  if (fromMs === null || toMs === null) return null;
+  return (toMs - fromMs) / MS_PER_DAY;
+}
+
+function _resolveDayState(lastLoginDate, currentStreak, nowMs) {
+  const todayKey = _toUTCDayKey(nowMs);
+  const lastKey = _toUTCDayKey(lastLoginDate);
+  const dayDelta = _utcDayDelta(lastKey, todayKey);
+  const safeStreak =
+    typeof currentStreak === 'number' && Number.isFinite(currentStreak) && currentStreak > 0
+      ? Math.floor(currentStreak)
+      : 0;
+  const alreadyClaimed = dayDelta === 0;
+
+  let potentialStreak;
+  if (alreadyClaimed) {
+    potentialStreak = Math.min(Math.max(safeStreak, 1), MAX_STREAK);
+  } else if (dayDelta === 1) {
+    potentialStreak = Math.min(safeStreak + 1, MAX_STREAK);
+  } else {
+    potentialStreak = 1; // missing, invalid, missed day, or clock rollback — reset
+  }
+
+  return { todayKey, lastKey, dayDelta, alreadyClaimed, potentialStreak };
 }
 
 function _readStorage() {
@@ -66,8 +147,12 @@ export class DailyRewardSystem {
   load() {
     const state = _readStorage();
     if (state) {
-      this.lastLoginDate = typeof state.lastLoginDate === 'string' ? state.lastLoginDate : null;
-      this.streak = typeof state.streak === 'number' ? state.streak : 0;
+      this.lastLoginDate =
+        typeof state.lastLoginDate === 'string' ? _toUTCDayKey(state.lastLoginDate) : null;
+      this.streak =
+        typeof state.streak === 'number' && Number.isFinite(state.streak) && state.streak >= 0
+          ? Math.floor(state.streak)
+          : 0;
     } else {
       this.lastLoginDate = null;
       this.streak = 0;
@@ -98,17 +183,11 @@ export class DailyRewardSystem {
    */
   checkDailyReward() {
     if (!this.ready) this.load();
-    const today = _todayISO();
-    const alreadyClaimed = this.lastLoginDate === today;
-
-    let potentialStreak;
-    if (this.lastLoginDate === null) {
-      potentialStreak = 1;
-    } else if (this.lastLoginDate === _yesterdayISO()) {
-      potentialStreak = Math.min(this.streak + 1, MAX_STREAK);
-    } else {
-      potentialStreak = 1; // missed a day — reset
-    }
+    const { alreadyClaimed, potentialStreak } = _resolveDayState(
+      this.lastLoginDate,
+      this.streak,
+      Date.now(),
+    );
 
     const dayReward =
       DAILY_REWARDS.find(r => r.day === potentialStreak) || DAILY_REWARDS[MAX_STREAK - 1];
@@ -133,19 +212,15 @@ export class DailyRewardSystem {
    * Returns { coins, xp, specialItem, streak, day } or null if already claimed.
    */
   claimDailyReward(progressionSys) {
-    const today = _todayISO();
-    if (this.lastLoginDate === today) return null; // already claimed today
+    const { todayKey, alreadyClaimed, potentialStreak } = _resolveDayState(
+      this.lastLoginDate,
+      this.streak,
+      Date.now(),
+    );
+    if (alreadyClaimed) return null; // already claimed today
 
-    // Update streak based on last claim date.
-    if (this.lastLoginDate === null) {
-      this.streak = 1;
-    } else if (this.lastLoginDate === _yesterdayISO()) {
-      this.streak = Math.min(this.streak + 1, MAX_STREAK);
-    } else {
-      this.streak = 1; // missed a day — reset
-    }
-
-    this.lastLoginDate = today;
+    this.streak = potentialStreak;
+    this.lastLoginDate = todayKey;
     this.save();
 
     const reward =
