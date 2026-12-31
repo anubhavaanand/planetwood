@@ -536,14 +536,30 @@ export class MultiplayerSystem {
     if (timer) clearTimeout(timer);
     this.p2pFallbackTimers.delete(peerId);
     const dc = this.dataChannels.get(peerId);
+    this.dataChannels.delete(peerId);
     if (dc) {
-      dc.close();
-      this.dataChannels.delete(peerId);
+      dc.onopen = null;
+      dc.onerror = null;
+      dc.onclose = null;
+      dc.onmessage = null;
+      if (typeof dc.close === 'function' && dc.readyState !== 'closed') {
+        dc.close();
+      }
     }
     const pc = this.peerConnections.get(peerId);
+    this.peerConnections.delete(peerId);
     if (pc) {
-      pc.close();
-      this.peerConnections.delete(peerId);
+      pc.onicecandidate = null;
+      pc.onconnectionstatechange = null;
+      pc.ondatachannel = null;
+      pc.ontrack = null;
+      if (
+        typeof pc.close === 'function' &&
+        pc.connectionState !== 'closed' &&
+        pc.signalingState !== 'closed'
+      ) {
+        pc.close();
+      }
     }
   }
 
