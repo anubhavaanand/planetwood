@@ -1,6 +1,31 @@
 import * as THREE from 'three';
 import { NPC } from '../entities/NPC.js';
 
+export const NPC_NAME_MAP = {
+  'NPC_office_worker': 'office-worker',
+  'NPC_office_worker2': 'office-worker',
+  'NPC_chef': 'chef',
+  'NPC_caveman': 'caveman',
+  'NPC_boss': 'boss',
+  'NPC_flower_lady': 'young-lady',
+  'NPC_scout': 'scout',
+  'NPC_threekid': 'threekid',
+  'NPC_factory_a': 'factory-worker-a',
+  'NPC_factory_b': 'factory-worker-b',
+  'NPC_alien': 'alien',
+  'NPC_diver': 'diver',
+  'NPC_factory_c': 'factory-worker-c',
+  'NPC_female_scientist': 'female-scientist',
+  'NPC_fox': 'fox',
+  'NPC_male_scientist': 'male-scientist',
+  'NPC_mountainman': 'mountainman',
+  'NPC_musician': 'musician',
+  'NPC_oldwoman': 'oldwoman',
+  'NPC_owl': 'owl',
+};
+
+const DEFAULT_NPC_TYPE = 'alien';
+
 export class NPCSystem {
   constructor(scene, animationSystem, animData, meshLoader) {
     this.scene = scene;
@@ -8,6 +33,7 @@ export class NPCSystem {
     this.animData = animData;
     this.meshLoader = meshLoader;
     this.npcs = [];
+    this._warnedUnknownNames = new Set();
   }
 
   async loadFromScene(gltfScene) {
@@ -63,29 +89,19 @@ export class NPCSystem {
   }
 
   _npcNameToType(name) {
-    const map = {
-      'NPC_office_worker': 'office-worker',
-      'NPC_office_worker2': 'office-worker',
-      'NPC_chef': 'chef',
-      'NPC_caveman': 'caveman',
-      'NPC_boss': 'boss',
-      'NPC_flower_lady': 'young-lady',
-      'NPC_scout': 'scout',
-      'NPC_threekid': 'threekid',
-      'NPC_factory_a': 'factory-worker-a',
-      'NPC_factory_b': 'factory-worker-b',
-      'NPC_alien': 'alien',
-      'NPC_diver': 'diver',
-      'NPC_factory_c': 'factory-worker-c',
-      'NPC_female_scientist': 'female-scientist',
-      'NPC_fox': 'fox',
-      'NPC_male_scientist': 'male-scientist',
-      'NPC_mountainman': 'mountainman',
-      'NPC_musician': 'musician',
-      'NPC_oldwoman': 'oldwoman',
-      'NPC_owl': 'owl',
-    };
-    return map[name] || name.replace(/^NPC_/, '').replace(/_/g, '-');
+    if (typeof name === 'string' && Object.hasOwn(NPC_NAME_MAP, name)) {
+      return NPC_NAME_MAP[name];
+    }
+    if (!this._warnedUnknownNames) {
+      this._warnedUnknownNames = new Set();
+    }
+    if (!this._warnedUnknownNames.has(name)) {
+      this._warnedUnknownNames.add(name);
+      console.warn(
+        `[NPCSystem] Unknown NPC name: ${String(name)} — add to NPC_NAME_MAP (falling back to '${DEFAULT_NPC_TYPE}')`
+      );
+    }
+    return DEFAULT_NPC_TYPE;
   }
 
   _extractNPCData(gltfScene) {
