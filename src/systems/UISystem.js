@@ -698,8 +698,12 @@ export class UISystem {
     const items = getShopItemsBySlot(this._activeShopSlot);
     const level = this.progressionSys?.level ?? 1;
     const coins = this.progressionSys?.coins ?? 0;
-    const owned = (id) => this.avatarCustomization?.isOwned(id) ?? false;
-    const slotUnlocked = (slot) => this.avatarCustomization?.isSlotUnlocked(slot) ?? false;
+    const owned = (id) => (typeof this.avatarCustomization?.isOwned === 'function'
+      ? this.avatarCustomization.isOwned(id) === true
+      : false);
+    const slotUnlocked = (slot) => (typeof this.avatarCustomization?.isSlotUnlocked === 'function'
+      ? this.avatarCustomization.isSlotUnlocked(slot) === true
+      : false);
 
     items.forEach((item) => {
       const levelMet = level >= item.requiredLevel;
@@ -743,7 +747,9 @@ export class UISystem {
 
       const lockHintEl = document.createElement('div');
       if (slotLocked) {
-        const req = this.avatarCustomization?.getSlotRequirements(item.slot);
+        const req = typeof this.avatarCustomization?.getSlotRequirements === 'function'
+          ? this.avatarCustomization.getSlotRequirements(item.slot)
+          : null;
         lockHintEl.textContent = `🔒 Reach ${req?.minTier ?? 'Friend'} tier to unlock ${item.slot}`;
         Object.assign(lockHintEl.style, {
           fontSize: '11px', color: '#ff6b6b', marginTop: '2px',
