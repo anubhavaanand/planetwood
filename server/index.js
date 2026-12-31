@@ -11,6 +11,7 @@ import {
   isProduction,
 } from './config/tls.js';
 import { logger } from './utils/logger.js';
+import { getClientIp } from './utils/clientIp.js';
 import { sendError, ErrorCodes } from './middleware/errors.js';
 import { authenticateUpgrade, generateToken, verifyToken } from './middleware/auth.js';
 import { checkLimit } from './middleware/rateLimit.js';
@@ -25,6 +26,7 @@ const UPDATE_RATE = 1000 / 35;
 const PING_RATE = 1000 / 20;
 const PORT = getPort();
 const GRACE_PERIOD_MS = 5000;
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
 
 let RealmData = null;
 protobuf.load('src/proto/realm.proto').then(root => {
@@ -327,11 +329,7 @@ wss.on('connection', (ws, req) => {
   }
 
   // Connection rate limit per IP address.
-  const clientIp = req.socket?.remoteAddress
-    || (typeof req.headers['x-forwarded-for'] === 'string'
-      ? req.headers['x-forwarded-for'].split(',')[0].trim()
-      : undefined)
-    || 'unknown';
+  const clientIp = getClientIp(req, { trustProxy: TRUST_PROXY });
   const connectionLimit = checkLimit(clientIp, 'connection');
   if (!connectionLimit.allowed) {
     sendError(ws, ErrorCodes.RATE_LIMITED, 'Connection rate limit exceeded', {
