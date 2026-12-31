@@ -211,9 +211,9 @@ export class DialogueSystem {
 
   // Show an arbitrary text sequence (e.g. prestige dialogue) without
   // advancing any quest step. onComplete fires when the sequence ends.
-  showTextSequence(npc, texts, onComplete) {
+  showTextSequence(npc, texts, onComplete, stepId = 'text-sequence') {
     this.currentNpc = npc;
-    this.currentStep = { texts };
+    this.currentStep = { id: stepId, texts };
     this.textIndex = 0;
     this.showingChoices = false;
     this.active = true;
@@ -260,7 +260,7 @@ export class DialogueSystem {
     }
     // No choices — step finished
     if (this.currentStep && !this.currentStep.choices && this.onStepComplete) {
-      this.onStepComplete(this.currentNpc.questId, this.currentStep.id);
+      this.onStepComplete(this.currentNpc.questId, this.currentStep.id || 'text-sequence');
     }
     this.close();
     // Text-sequence (non-quest) dialogue — run its completion hook instead.
