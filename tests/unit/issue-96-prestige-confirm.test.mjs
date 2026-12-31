@@ -181,3 +181,189 @@ test('canceling inline confirmation aborts cleanly without activating prestige',
     env.restore();
   }
 });
+
+test('confirming inline dialog activates prestige once and resets confirmation state', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    let activated = 0;
+    ui.onPrestigeActivate = () => {
+      activated++;
+    };
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    const confirmBar = ui.panel.querySelector('#checklist-prestige-confirm');
+    const confirmYesBtn = ui.panel.querySelector('#checklist-prestige-confirm-yes');
+    const cancelBtn = ui.panel.querySelector('#checklist-prestige-cancel');
+
+    prestigeBtn.click();
+    assert.equal(cancelBtn.focused, true, 'focus should default to Cancel to prevent accidental Enter reset');
+
+    confirmYesBtn.click();
+    assert.equal(activated, 1, 'confirming should invoke onPrestigeActivate once');
+    assert.equal(confirmBar.style.display, 'none', 'confirmation dialog should hide after confirm');
+    assert.equal(prestigeBtn.getAttribute('aria-expanded'), 'false');
+
+    // A stale second click on confirm must not fire prestige again.
+    confirmYesBtn.click();
+    assert.equal(activated, 1, 'confirm button must be inert when confirmation is closed');
+  } finally {
+    env.restore();
+  }
+});
+
+test('confirming without onPrestigeActivate or questSys does not throw', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    const confirmYesBtn = ui.panel.querySelector('#checklist-prestige-confirm-yes');
+
+    prestigeBtn.click();
+    assert.doesNotThrow(() => confirmYesBtn.click());
+    assert.equal(ui._prestigeConfirmOpen, false);
+  } finally {
+    env.restore();
+  }
+});
+
+test('rapid repeated clicks on prestige button never bypass confirmation', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    let activated = 0;
+    ui.onPrestigeActivate = () => {
+      activated++;
+    };
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    prestigeBtn.click();
+    prestigeBtn.click();
+    prestigeBtn.click();
+
+    assert.equal(activated, 0);
+    assert.equal(ui._prestigeConfirmOpen, true);
+  } finally {
+    env.restore();
+  }
+});
+
+test('Escape key inside confirmation cancels cleanly without activating prestige', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    let activated = 0;
+    ui.onPrestigeActivate = () => {
+      activated++;
+    };
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    const confirmBar = ui.panel.querySelector('#checklist-prestige-confirm');
+
+    prestigeBtn.click();
+    assert.equal(confirmBar.style.display, '');
+
+    let prevented = false;
+    let stopped = false;
+    confirmBar.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(activated, 0);
+    assert.equal(confirmBar.style.display, 'none');
+    assert.equal(prestigeBtn.getAttribute('aria-expanded'), 'false');
+  } finally {
+    env.restore();
+  }
+});
+
+test('hidePanel resets pending confirmation so reopening requires fresh confirmation', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    let activated = 0;
+    ui.onPrestigeActivate = () => {
+      activated++;
+    };
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    const confirmBar = ui.panel.querySelector('#checklist-prestige-confirm');
+    const confirmYesBtn = ui.panel.querySelector('#checklist-prestige-confirm-yes');
+
+    prestigeBtn.click();
+    assert.equal(confirmBar.style.display, '');
+
+    ui.hidePanel();
+    assert.equal(confirmBar.style.display, 'none');
+    assert.equal(ui._prestigeConfirmOpen, false);
+
+    ui.showPanel();
+    assert.equal(confirmBar.style.display, 'none');
+    confirmYesBtn.click();
+    assert.equal(activated, 0);
+  } finally {
+    env.restore();
+  }
+});
+
+test('disabling prestige availability cancels confirmation and ignores requests', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    let activated = 0;
+    ui.onPrestigeActivate = () => {
+      activated++;
+    };
+    ui._prestigeAvailable = true;
+    ui.showPanel();
+
+    const prestigeBtn = ui.panel.querySelector('#checklist-prestige');
+    const confirmBar = ui.panel.querySelector('#checklist-prestige-confirm');
+    const confirmYesBtn = ui.panel.querySelector('#checklist-prestige-confirm-yes');
+
+    prestigeBtn.click();
+    assert.equal(ui._prestigeConfirmOpen, true);
+
+    ui._prestigeAvailable = false;
+    ui._renderList();
+    assert.equal(prestigeBtn.style.display, 'none');
+    assert.equal(confirmBar.style.display, 'none');
+    assert.equal(ui._prestigeConfirmOpen, false);
+
+    // Calling confirm or requesting confirmation while unavailable must no-op.
+    prestigeBtn.click();
+    confirmYesBtn.click();
+    assert.equal(ui._prestigeConfirmOpen, false);
+    assert.equal(activated, 0);
+  } finally {
+    env.restore();
+  }
+});
+
+test('dispose removes panel and confirmation dialog from DOM', () => {
+  const env = setupMockDocument();
+  try {
+    const ui = new QuestUI({}, {}, {});
+    assert.equal(env.body.children.length, 2);
+    ui.dispose();
+    assert.equal(env.body.children.length, 0);
+  } finally {
+    env.restore();
+  }
+});
